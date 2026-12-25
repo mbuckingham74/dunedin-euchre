@@ -1,0 +1,40 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    groups:
+      npm-allowlisted-patches:
+        patterns:
+          - dotenv
+          - uuid
+        update-types:
+          - patch
+      npm-minor-and-patch:
+        patterns:
+          - "*"
+        exclude-patterns:
+          - better-sqlite3
+        update-types:
+          - minor
+          - patch
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    ignore:
+      - dependency-name: node
+        versions:
+          - ">= 23"

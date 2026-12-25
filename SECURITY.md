@@ -22,7 +22,7 @@ Run only the Docker image scan:
 npm run security:scan:image
 ```
 
-The scanner runs `ghcr.io/aquasecurity/trivy:latest` in Docker, scans the repository with Trivy `fs`, then builds and scans a local image tagged `dunedin-euchre:trivy-scan`.
+The scanner runs the digest-pinned Trivy image configured in `scripts/trivy-scan.sh`, scans the repository with Trivy `fs`, then builds and scans a local image tagged `dunedin-euchre:trivy-scan`.
 
 ## What Gets Scanned
 
@@ -36,6 +36,14 @@ To reduce noise, the filesystem scan skips runtime and generated artifacts such 
 GitHub Actions runs on pull requests and pushes to `main`. The workflow installs dependencies, runs `npm test`, then runs the same `npm run security:scan` command used locally.
 
 Any `HIGH` or `CRITICAL` finding causes the script and CI job to exit non-zero.
+
+## Dependency updates
+
+Dependabot checks npm, GitHub Actions, and the Node Docker base image weekly. npm version updates have a seven-day cooldown. Security updates can open as soon as GitHub finds an available fix.
+
+The `trivy` CI job is required on `main`. Auto-merge is limited to verified Dependabot patch updates for `dotenv` and `uuid` that change only the npm manifest or lockfile. Review all other updates manually. For `better-sqlite3`, review the native install script and update the exact `allowScripts` entry in `package.json` with the dependency.
+
+Docker updates stay on Node 22, the major version used by CI. The Trivy scanner image pin in `scripts/trivy-scan.sh` is maintained manually.
 
 ## Exceptions
 

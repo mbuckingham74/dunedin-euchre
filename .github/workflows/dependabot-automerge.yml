@@ -1,0 +1,54 @@
+name: Dependabot auto-merge
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review]
+
+permissions: {}
+
+jobs:
+  auto-merge:
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      # This job has write access and must only inspect GitHub metadata.
+      - name: Read verified Dependabot metadata
+        id: dependabot
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+
+      - name: Enable auto-merge for allowlisted npm patches
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          DEPENDENCIES: ${{ steps.dependabot.outputs.updated-dependencies-json }}
+        run: |
+          if ! jq -e '
+            type == "array" and length > 0 and all(.[];
+              (.dependencyName == "dotenv" or .dependencyName == "uuid") and
+              .packageEcosystem == "npm_and_yarn" and .directory == "/" and
+              .updateType == "version-update:semver-patch" and
+              .maintainerChanges == false)
+          ' <<< "$DEPENDENCIES" > /dev/null; then
+            echo 'This dependency update requires manual review.'
+            exit 0
+          fi
+
+          files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files" --slurp)
+          if ! jq -e '
+            (add | length > 0) and all(add[];
+              .filename == "package.json" or .filename == "package-lock.json")
+          ' <<< "$files" > /dev/null; then
+            echo 'Auto-merge only accepts npm manifest and lockfile changes.'
+            exit 0
+          fi
+
+          gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --auto --squash --match-head-commit "$HEAD_SHA"
