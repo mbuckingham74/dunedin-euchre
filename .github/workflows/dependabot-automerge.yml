@@ -1,54 +1,82 @@
 name: Dependabot auto-merge
 
 on:
-  pull_request_target:
-    branches: [main]
-    types: [opened, reopened, synchronize, ready_for_review]
+  workflow_run:
+    workflows: [Security Scan]
+    types: [completed]
 
 permissions: {}
 
 jobs:
   auto-merge:
     if: >-
-      github.event.pull_request.user.login == 'dependabot[bot]' &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      !github.event.pull_request.draft
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.actor.login == 'dependabot[bot]' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: write
       pull-requests: write
     steps:
-      # This job has write access and must only inspect GitHub metadata.
-      - name: Read verified Dependabot metadata
-        id: dependabot
-        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+      # This job has write access and only runs code from protected main.
+      - name: Check out the merge policy from main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
 
       - name: Enable auto-merge for allowlisted npm patches
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          DEPENDENCIES: ${{ steps.dependabot.outputs.updated-dependencies-json }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
-          if ! jq -e '
-            type == "array" and length > 0 and all(.[];
-              (.dependencyName == "dotenv" or .dependencyName == "uuid") and
-              .packageEcosystem == "npm_and_yarn" and .directory == "/" and
-              .updateType == "version-update:semver-patch" and
-              .maintainerChanges == false)
-          ' <<< "$DEPENDENCIES" > /dev/null; then
-            echo 'This dependency update requires manual review.'
+          repo="repos/$GITHUB_REPOSITORY"
+          run=$(gh api "$repo/actions/runs/$RUN_ID")
+          if ! number=$(jq -er --arg head "$HEAD_SHA" '
+            [.pull_requests[] | select(.base.ref == "main" and .head.sha == $head)] |
+            select(length == 1) | .[0].number
+          ' <<< "$run"); then
+            echo 'No unique PR for the tested commit.'
             exit 0
           fi
 
-          files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files" --slurp)
+          pr=$(gh api "$repo/pulls/$number")
+          if ! jq -e --arg head "$HEAD_SHA" --arg repository "$GITHUB_REPOSITORY" '
+            .state == "open" and .draft == false and .user.login == "dependabot[bot]" and
+            .head.sha == $head and .head.repo.full_name == $repository and .base.ref == "main" and
+            ((.body // "") | contains("Maintainer changes") | not)
+          ' <<< "$pr" > /dev/null; then
+            echo 'This pull request requires manual review or a fresh CI run.'
+            exit 0
+          fi
+
+          files=$(gh api --paginate "$repo/pulls/$number/files" --slurp)
           if ! jq -e '
             (add | length > 0) and all(add[];
-              .filename == "package.json" or .filename == "package-lock.json")
+              .status == "modified" and (.filename == "package.json" or .filename == "package-lock.json"))
           ' <<< "$files" > /dev/null; then
             echo 'Auto-merge only accepts npm manifest and lockfile changes.'
             exit 0
           fi
 
-          gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --auto --squash --match-head-commit "$HEAD_SHA"
+          commits=$(gh api --paginate "$repo/pulls/$number/commits" --slurp)
+          if ! jq -e '(add | length > 0) and all(add[]; .author.login == "dependabot[bot]" and .commit.verification.verified == true)' \
+            <<< "$commits" > /dev/null; then
+            echo 'Auto-merge requires verified Dependabot commits.'
+            exit 0
+          fi
+
+          candidate_dir=$(mktemp -d)
+          trap 'rm -rf -- "$candidate_dir"' EXIT
+          for file in package.json package-lock.json; do
+            gh api -H 'Accept: application/vnd.github.raw+json' "$repo/contents/$file?ref=$HEAD_SHA" > "$candidate_dir/$file"
+          done
+          if ! node scripts/check-dependabot-patch.js "$candidate_dir"; then
+            echo 'This dependency update requires manual review.'
+            exit 0
+          fi
+
+          gh pr merge "$number" --repo "$GITHUB_REPOSITORY" --auto --squash --match-head-commit "$HEAD_SHA"

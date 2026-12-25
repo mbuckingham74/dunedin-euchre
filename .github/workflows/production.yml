@@ -1,0 +1,132 @@
+name: Deploy production
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Validate, preflight on ForksTech, or deploy to production
+        type: choice
+        required: true
+        default: validate
+        options:
+          - validate
+          - preflight
+          - deploy
+
+permissions: {}
+
+concurrency:
+  group: dunedin-euchre-production
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.publish.outputs.image }}
+    steps:
+      - name: Check out main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22.x'
+          cache: npm
+
+      - name: Install and test
+        run: |
+          timeout -k 5s 120s npm ci
+          timeout -k 5s 60s npm test
+
+      - name: Run Foxguard deployment gate
+        run: timeout -k 5s 120s npx --yes foxguard --baseline foxguard-baseline.json .
+
+      - name: Build and scan the production image
+        env:
+          APP_IMAGE_TAG: ghcr.io/mbuckingham74/dunedin-euchre:${{ github.sha }}
+        run: timeout -k 10s 480s npm run security:scan
+
+      - name: Publish scanned image
+        id: publish
+        if: inputs.operation != 'validate'
+        env:
+          REGISTRY_TOKEN: ${{ github.token }}
+          IMAGE_REPOSITORY: ghcr.io/mbuckingham74/dunedin-euchre
+        run: |
+          export DOCKER_CONFIG
+          DOCKER_CONFIG=$(mktemp -d)
+          trap 'rm -rf -- "$DOCKER_CONFIG"' EXIT
+
+          printf '%s\n' "$REGISTRY_TOKEN" | timeout -k 5s 30s docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          push_log=$(timeout -k 5s 180s docker push "$IMAGE_REPOSITORY:$GITHUB_SHA")
+          digest=$(awk '$2 == "digest:" { print $3 }' <<< "$push_log")
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          printf 'image=%s@%s\n' "$IMAGE_REPOSITORY" "$digest" >> "$GITHUB_OUTPUT"
+
+  production:
+    needs: build
+    if: github.ref == 'refs/heads/main' && inputs.operation != 'validate'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: production
+    permissions:
+      id-token: write
+      packages: read
+    steps:
+      - name: Check production configuration
+        env:
+          CLIENT_ID: ${{ vars.TS_CLIENT_ID }}
+          AUDIENCE: ${{ vars.TS_AUDIENCE }}
+          SSH_HOST: ${{ vars.DEPLOY_HOST }}
+          SSH_KNOWN_HOSTS: ${{ vars.DEPLOY_SSH_KNOWN_HOSTS }}
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          for setting in CLIENT_ID AUDIENCE SSH_HOST SSH_KNOWN_HOSTS SSH_KEY; do
+            if [[ -z "${!setting}" ]]; then
+              echo "::error::Missing production environment setting for $setting. See docs/production-deployment.md."
+              exit 1
+            fi
+          done
+
+      - name: Connect to the production tailnet
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ vars.TS_CLIENT_ID }}
+          audience: ${{ vars.TS_AUDIENCE }}
+          tags: tag:dunedin-euchre-deploy
+          timeout: 45s
+          retry: 2
+
+      - name: Run the restricted deployment command
+        env:
+          OPERATION: ${{ inputs.operation }}
+          IMAGE: ${{ needs.build.outputs.image }}
+          REGISTRY_TOKEN: ${{ github.token }}
+          SSH_HOST: ${{ vars.DEPLOY_HOST }}
+          SSH_KNOWN_HOSTS: ${{ vars.DEPLOY_SSH_KNOWN_HOSTS }}
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          [[ "$OPERATION" == preflight || "$OPERATION" == deploy ]]
+          [[ "$IMAGE" =~ ^ghcr\.io/mbuckingham74/dunedin-euchre@sha256:[0-9a-f]{64}$ ]]
+          [[ "$SSH_HOST" =~ ^[0-9.]+$ ]]
+
+          umask 077
+          ssh_dir=$(mktemp -d)
+          trap 'rm -rf -- "$ssh_dir"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$ssh_dir/key"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+
+          printf '%s\n%s\n' "$GITHUB_ACTOR" "$REGISTRY_TOKEN" |
+            timeout -k 10s 400s ssh -T -i "$ssh_dir/key" \
+              -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+              -o UserKnownHostsFile="$ssh_dir/known_hosts" -o ConnectTimeout=10 \
+              -o ServerAliveInterval=10 -o ServerAliveCountMax=3 \
+              "michael@$SSH_HOST" "$OPERATION $IMAGE"
