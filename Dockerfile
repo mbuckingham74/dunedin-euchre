@@ -16,6 +16,8 @@ RUN npm ci --omit=dev --no-audit --no-fund
 
 FROM ${NODE_IMAGE} AS runner
 
+LABEL org.opencontainers.image.source="https://github.com/mbuckingham74/dunedin-euchre"
+
 # Create unprivileged app user
 RUN apt-get update && apt-get install -y --no-install-recommends gosu \
   && rm -rf /var/lib/apt/lists/* \
