@@ -56,6 +56,11 @@ rsync -az --delete -e ssh \
 ssh "$REMOTE_HOST" "REMOTE_DIR='$REMOTE_DIR' SERVICE_NAME='$SERVICE_NAME' bash -s" <<'REMOTE_EOF'
 set -euo pipefail
 cd "$REMOTE_DIR"
+umask 077
+mkdir -p "$HOME/state/dunedin-euchre"
+exec 9>"$HOME/state/dunedin-euchre/deploy.lock"
+flock -n 9 || { echo 'A Dunedin Euchre deployment is already in progress.' >&2; exit 1; }
+
 timeout -k 5s 15s docker compose config --quiet
 timeout -k 10s 300s docker compose build "$SERVICE_NAME"
 timeout -k 10s 60s docker compose up -d --no-deps "$SERVICE_NAME"
