@@ -17,7 +17,7 @@
   "dependencies": {
     "better-sqlite3": "^12.11.1",
     "dotenv": "^16.4.5",
-    "ejs": "^3.1.10",
+    "ejs": "^7.0.2",
     "express": "^4.22.3",
     "express-rate-limit": "^7.3.1",
     "express-session": "^1.18.0",
