@@ -15,7 +15,7 @@
     "security:scan:image": "bash scripts/trivy-scan.sh image"
   },
   "dependencies": {
-    "better-sqlite3": "^12.11.1",
+    "better-sqlite3": "^13.2.0",
     "dotenv": "^16.4.5",
     "ejs": "^3.1.10",
     "express": "^4.22.3",
