@@ -26,9 +26,9 @@
       <% } else { %>
 
         <div style="margin-bottom:1rem;display:flex;gap:0.5rem;flex-wrap:wrap;">
-          <button class="btn-sm btn-secondary" onclick="sortTable('attendance','desc')">Sort by Attendance ↓</button>
-          <button class="btn-sm btn-secondary" onclick="sortTable('attendance','asc')">Sort by Attendance ↑</button>
-          <button class="btn-sm btn-secondary" onclick="sortTable('name','asc')">Sort by Name A–Z</button>
+          <button type="button" class="btn-sm btn-secondary" data-sort-col="attendance" data-sort-dir="desc">Sort by Attendance ↓</button>
+          <button type="button" class="btn-sm btn-secondary" data-sort-col="attendance" data-sort-dir="asc">Sort by Attendance ↑</button>
+          <button type="button" class="btn-sm btn-secondary" data-sort-col="name" data-sort-dir="asc">Sort by Name A–Z</button>
         </div>
 
         <div class="admin-table-wrap">
@@ -92,23 +92,6 @@
   </div>
 </main>
 
-<script>
-function sortTable(col, dir) {
-  const tbody = document.querySelector('#stats-table tbody');
-  const rows = Array.from(tbody.querySelectorAll('tr'));
-  rows.sort((a, b) => {
-    if (col === 'name') {
-      return dir === 'asc'
-        ? a.dataset.name.localeCompare(b.dataset.name)
-        : b.dataset.name.localeCompare(a.dataset.name);
-    }
-    const av = parseFloat(a.dataset[col === 'attendance' ? 'attendance' : 'changes']);
-    const bv = parseFloat(b.dataset[col === 'attendance' ? 'attendance' : 'changes']);
-    return dir === 'desc' ? bv - av : av - bv;
-  });
-  rows.forEach(r => tbody.appendChild(r));
-}
-</script>
 <script src="<%= assetPath('/js/admin.js') %>"></script>
 </body>
 </html>

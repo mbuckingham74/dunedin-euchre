@@ -131,7 +131,7 @@
               <form
                 method="POST"
                 action="/admin/event/<%= event.id %>/delete"
-                onsubmit="return confirm('Delete this event and all of its RSVP responses? This cannot be undone.')"
+                data-confirm="Delete this event and all of its RSVP responses? This cannot be undone."
               >
                 <input type="hidden" name="_csrf" value="<%= _csrf %>">
                 <button type="submit" class="btn-secondary btn-danger">Delete event</button>
@@ -156,7 +156,7 @@
         </div>
 
         <div class="dashboard-action-stack">
-          <button type="button" class="btn-primary dashboard-action-button" onclick="toggleForm('create-form')">+ New Event</button>
+          <button type="button" class="btn-primary dashboard-action-button" data-form-toggle="create-form" aria-controls="create-form" aria-expanded="false">+ New Event</button>
           <a href="/admin/events" class="btn-secondary dashboard-action-button">Open Schedule</a>
           <a href="/admin/notifications" class="btn-secondary dashboard-action-button">Email Notifications</a>
           <a href="/admin/testing" class="btn-secondary dashboard-action-button">Open Testing</a>
@@ -351,7 +351,7 @@
         <%- include('../partials/event-form', { event: null, locations: locations }) %>
         <div class="admin-actions" style="margin-top:1rem;">
           <button type="submit" class="btn-primary">Create Event</button>
-          <button type="button" class="btn-secondary" onclick="toggleForm('create-form')">Cancel</button>
+          <button type="button" class="btn-secondary" data-form-toggle="create-form" aria-controls="create-form" aria-expanded="false">Cancel</button>
         </div>
       </form>
     </section>
@@ -359,18 +359,6 @@
   </div>
 </main>
 
-<script>
-function toggleForm(id) {
-  const el = document.getElementById(id);
-  if (el.style.display === 'none') {
-    el.style.display = 'block';
-    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  } else {
-    el.style.display = 'none';
-  }
-}
-
-</script>
 <script src="<%= assetPath('/js/admin.js') %>"></script>
 </body>
 </html>

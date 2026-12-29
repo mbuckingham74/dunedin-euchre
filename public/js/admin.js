@@ -146,6 +146,222 @@ document.querySelectorAll('form[data-confirm]').forEach(form => {
   });
 });
 
+// Confirmations for standalone submit buttons/inputs that post a surrounding
+// form via formaction (e.g. Delete Location inside the update-location form).
+document.querySelectorAll('button[data-confirm], input[data-confirm]').forEach(control => {
+  control.addEventListener('click', event => {
+    if (!window.confirm(control.dataset.confirm)) event.preventDefault();
+  });
+});
+
+// Dashboard "+ New Event" / Cancel toggle for the create-event form.
+const dashboardFormToggleOpeners = {};
+
+function toggleForm(id, opener) {
+  const el = document.getElementById(id);
+  if (!el || !el.style) return;
+
+  const willOpen = el.style.display === 'none';
+  if (willOpen) {
+    if (opener) dashboardFormToggleOpeners[id] = opener;
+    el.style.display = 'block';
+    if (typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  } else {
+    el.style.display = 'none';
+    const storedOpener = dashboardFormToggleOpeners[id];
+    const closedFromInside = opener && el.contains && el.contains(opener);
+    if (closedFromInside && storedOpener && typeof storedOpener.focus === 'function') {
+      storedOpener.focus();
+    }
+  }
+
+  document.querySelectorAll('[data-form-toggle]').forEach(toggle => {
+    if (toggle.dataset.formToggle === id && typeof toggle.setAttribute === 'function') {
+      toggle.setAttribute('aria-expanded', String(willOpen));
+    }
+  });
+}
+
+document.querySelectorAll('[data-form-toggle]').forEach(button => {
+  button.addEventListener('click', () => {
+    const targetId = button.dataset.formToggle
+      || (typeof button.getAttribute === 'function' ? button.getAttribute('aria-controls') : null);
+    toggleForm(targetId, button);
+  });
+});
+
+// Scheduled-event create modal (Events page). Backdrop clicks close only when
+// the overlay itself is the click target, so clicks inside the box never close it.
+let scheduledCreateOpener = null;
+
+function syncScheduledCreateBodyState() {
+  if (!document.body || !document.body.classList) return;
+
+  const anyOpen = Array.from(document.querySelectorAll('.scheduled-create-modal'))
+    .some(modal => modal.style.display !== 'none');
+
+  document.body.classList.toggle('modal-open', anyOpen);
+}
+
+function clearCreateDateParam() {
+  if (!window.location || !window.history || typeof window.history.replaceState !== 'function') return;
+
+  const url = new URL(window.location.href);
+  if (!url.searchParams.has('createDate')) return;
+
+  url.searchParams.delete('createDate');
+  const query = url.searchParams.toString();
+  const nextUrl = `${url.pathname}${query ? `?${query}` : ''}${url.hash}`;
+  window.history.replaceState({}, '', nextUrl);
+}
+
+function openScheduledCreateModal(dateKey, opener) {
+  const modal = document.getElementById(`create-modal-${dateKey}`);
+  if (!modal) return;
+
+  if (opener) scheduledCreateOpener = opener;
+
+  document.querySelectorAll('.scheduled-create-modal').forEach(entry => {
+    entry.style.display = 'none';
+  });
+
+  modal.style.display = 'flex';
+  syncScheduledCreateBodyState();
+
+  const focusTarget = typeof modal.querySelector === 'function'
+    ? modal.querySelector('[data-scheduled-create-focus]')
+    : null;
+  if (focusTarget && typeof focusTarget.focus === 'function') {
+    focusTarget.focus();
+  }
+}
+
+function closeScheduledCreateModal(dateKey, event) {
+  const modal = document.getElementById(`create-modal-${dateKey}`);
+  if (!modal) return;
+
+  if (!event || event.target === modal) {
+    modal.style.display = 'none';
+    syncScheduledCreateBodyState();
+    clearCreateDateParam();
+    if (scheduledCreateOpener && typeof scheduledCreateOpener.focus === 'function') {
+      scheduledCreateOpener.focus();
+    }
+    scheduledCreateOpener = null;
+  }
+}
+
+document.querySelectorAll('[data-scheduled-create-open]').forEach(button => {
+  button.addEventListener('click', () => {
+    openScheduledCreateModal(button.dataset.scheduledCreateOpen, button);
+  });
+});
+
+document.querySelectorAll('[data-scheduled-create-close]').forEach(button => {
+  button.addEventListener('click', () => {
+    closeScheduledCreateModal(button.dataset.scheduledCreateClose);
+  });
+});
+
+document.querySelectorAll('[data-scheduled-create-modal]').forEach(modal => {
+  modal.addEventListener('click', event => {
+    closeScheduledCreateModal(modal.dataset.scheduledCreateModal, event);
+  });
+});
+
+if (typeof document.addEventListener === 'function') {
+  document.addEventListener('keydown', event => {
+    if (event.key !== 'Escape') return;
+
+    const openModal = Array.from(document.querySelectorAll('.scheduled-create-modal'))
+      .find(modal => modal.style.display !== 'none');
+
+    if (!openModal) return;
+
+    openModal.style.display = 'none';
+    syncScheduledCreateBodyState();
+    clearCreateDateParam();
+    if (scheduledCreateOpener && typeof scheduledCreateOpener.focus === 'function') {
+      scheduledCreateOpener.focus();
+    }
+    scheduledCreateOpener = null;
+  });
+}
+
+syncScheduledCreateBodyState();
+
+const initiallyOpenScheduledModal = Array.from(document.querySelectorAll('.scheduled-create-modal'))
+  .find(modal => modal.style.display !== 'none');
+
+if (initiallyOpenScheduledModal && typeof initiallyOpenScheduledModal.querySelector === 'function') {
+  const focusTarget = initiallyOpenScheduledModal.querySelector('[data-scheduled-create-focus]');
+  if (focusTarget && typeof focusTarget.focus === 'function') {
+    focusTarget.focus();
+  }
+}
+
+// Participant edit/response modals: prefer the page's own close helpers when
+// present (they also reset page-specific state); otherwise hide by id.
+function closeAdminModal(modalId) {
+  if (modalId === 'edit-modal' && typeof window.closeEditModal === 'function') {
+    window.closeEditModal();
+    return;
+  }
+  if (modalId === 'response-modal' && typeof window.closeResponseModal === 'function') {
+    window.closeResponseModal();
+    return;
+  }
+
+  const modal = document.getElementById(modalId);
+  if (modal && modal.style) modal.style.display = 'none';
+}
+
+document.querySelectorAll('[data-close-modal]').forEach(button => {
+  button.addEventListener('click', () => {
+    closeAdminModal(button.dataset.closeModal);
+  });
+});
+
+document.querySelectorAll('[data-modal-backdrop]').forEach(overlay => {
+  overlay.addEventListener('click', event => {
+    if (event.target === overlay) {
+      closeAdminModal(overlay.dataset.modalBackdrop);
+    }
+  });
+});
+
+// Stats table sorting (moved from the inline script formerly in stats.ejs).
+function sortTable(col, dir) {
+  const tbody = document.querySelector('#stats-table tbody');
+  if (!tbody) return;
+
+  const rows = Array.from(tbody.querySelectorAll('tr'));
+  rows.sort((a, b) => {
+    if (col === 'name') {
+      const aName = (a.dataset && a.dataset.name) || '';
+      const bName = (b.dataset && b.dataset.name) || '';
+      return dir === 'asc'
+        ? aName.localeCompare(bName)
+        : bName.localeCompare(aName);
+    }
+    const key = col === 'attendance' ? 'attendance' : 'changes';
+    const aValue = parseFloat(a.dataset ? a.dataset[key] : '');
+    const bValue = parseFloat(b.dataset ? b.dataset[key] : '');
+    const aSortValue = Number.isNaN(aValue) ? 0 : aValue;
+    const bSortValue = Number.isNaN(bValue) ? 0 : bValue;
+    return dir === 'desc' ? bSortValue - aSortValue : aSortValue - bSortValue;
+  });
+  rows.forEach(row => tbody.appendChild(row));
+}
+
+document.querySelectorAll('[data-sort-col]').forEach(button => {
+  button.addEventListener('click', () => {
+    sortTable(button.dataset.sortCol, button.dataset.sortDir || 'asc');
+  });
+});
+
 // Copy-to-clipboard for RSVP links
 document.querySelectorAll('.btn-copy').forEach(btn => {
   btn.addEventListener('click', async () => {

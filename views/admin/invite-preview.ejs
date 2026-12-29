@@ -48,7 +48,7 @@
         <form
           method="POST"
           action="<%= reminderSchedulePath %>"
-          onsubmit="return confirm('Queue the reminder email for <%= formatReminderTimestamp(defaultReminderSchedule.scheduledAt) %>?')"
+          data-confirm="Queue the reminder email for <%= formatReminderTimestamp(defaultReminderSchedule.scheduledAt) %>?"
         >
           <input type="hidden" name="_csrf" value="<%= _csrf %>">
           <button type="submit" class="btn-secondary">Queue Day-Before Reminder</button>
@@ -56,7 +56,7 @@
         <form
           method="POST"
           action="/admin/event/<%= event.id %>/notify"
-          onsubmit="return confirm('Send RSVP emails now to all <%= inviteParticipants.length %> active <%= inviteParticipants.length === 1 ? 'invitee' : 'invitees' %>?')"
+          data-confirm="Send RSVP emails now to all <%= inviteParticipants.length %> active <%= inviteParticipants.length === 1 ? 'invitee' : 'invitees' %>?"
         >
           <input type="hidden" name="_csrf" value="<%= _csrf %>">
           <button type="submit" class="btn-primary">Confirm and send RSVP to <%= inviteParticipants.length %> <%= inviteParticipants.length === 1 ? 'invitee' : 'invitees' %></button>

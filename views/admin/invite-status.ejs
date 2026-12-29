@@ -101,7 +101,7 @@
                         method="POST"
                         action="/admin/event/<%= event.id %>/send-invite"
                         style="display:inline;"
-                        onsubmit="return confirm('Send the live RSVP invite to <%= entry.participant.email %>?')"
+                        data-confirm="Send the live RSVP invite to <%= entry.participant.email %>?"
                       >
                         <input type="hidden" name="_csrf" value="<%= _csrf %>">
                         <input type="hidden" name="participant_id" value="<%= entry.participant.id %>">
