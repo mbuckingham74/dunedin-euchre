@@ -4659,42 +4659,37 @@ test('admin POST with no request body defaults req.body to an object under Expre
   assert.equal(response.headers.get('location'), '/admin/notifications');
 });
 
-test('production Helmet 9 security headers omit block-all-mixed-content and include upgrade-insecure-requests', () => {
-  const { execFileSync } = require('node:child_process');
-  const script = `
-    const { once } = require('node:events');
-    const { app } = require('./server');
-    (async () => {
-      const server = app.listen(0, '127.0.0.1');
-      await once(server, 'listening');
-      try {
-        const { port } = server.address();
-        const res = await fetch(\`http://127.0.0.1:\${port}/healthz\`);
-        console.log(JSON.stringify({
-          status: res.status,
-          csp: res.headers.get('content-security-policy'),
-          hsts: res.headers.get('strict-transport-security'),
-          referrer: res.headers.get('referrer-policy')
-        }));
-      } finally {
-        server.close();
-      }
-    })();
-  `;
-  const output = execFileSync(process.execPath, ['-e', script], {
-    cwd: path.join(__dirname, '..'),
-    env: {
-      ...process.env,
-      NODE_ENV: 'production',
-      DB_PATH: path.join(tempDir, 'prod-csp-test.db'),
-      SESSION_SECRET: crypto.randomBytes(32).toString('hex')
-    },
-    encoding: 'utf8'
-  });
-  const headers = JSON.parse(output.trim());
-  assert.equal(headers.status, 200);
-  assert.match(headers.csp, /upgrade-insecure-requests/);
-  assert.doesNotMatch(headers.csp, /block-all-mixed-content/);
-  assert.match(headers.hsts, /max-age=63072000/);
-  assert.equal(headers.referrer, 'strict-origin-when-cross-origin');
+test('production Helmet 9 security headers omit block-all-mixed-content and include upgrade-insecure-requests', async () => {
+  const previousNodeEnv = process.env.NODE_ENV;
+  const previousServerCache = require.cache[serverModulePath];
+  process.env.NODE_ENV = 'production';
+  delete require.cache[serverModulePath];
+  let prodServer;
+  try {
+    const { app: prodApp } = require('../server');
+    prodServer = prodApp.listen(0, '127.0.0.1');
+    await once(prodServer, 'listening');
+    const { port } = prodServer.address();
+    const res = await nativeFetch(`http://127.0.0.1:${port}/healthz`);
+    assert.equal(res.status, 200);
+    const csp = res.headers.get('content-security-policy');
+    assert.match(csp, /upgrade-insecure-requests/);
+    assert.doesNotMatch(csp, /block-all-mixed-content/);
+    assert.match(res.headers.get('strict-transport-security'), /max-age=63072000/);
+    assert.equal(res.headers.get('referrer-policy'), 'strict-origin-when-cross-origin');
+  } finally {
+    if (prodServer) {
+      await new Promise((resolve) => prodServer.close(resolve));
+    }
+    if (previousServerCache) {
+      require.cache[serverModulePath] = previousServerCache;
+    } else {
+      delete require.cache[serverModulePath];
+    }
+    if (previousNodeEnv === undefined) {
+      delete process.env.NODE_ENV;
+    } else {
+      process.env.NODE_ENV = previousNodeEnv;
+    }
+  }
 });
