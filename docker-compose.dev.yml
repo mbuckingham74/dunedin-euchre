@@ -29,6 +29,7 @@ services:
       - "127.0.0.1:3456:3456"
     environment:
       NODE_ENV: development
+      DEV_BYPASS_AUTH: ${DEV_BYPASS_AUTH:-true}
       PORT: "3456"
       BASE_URL: http://localhost:3456
       ADMIN_EMAIL: ${DEV_ADMIN_EMAIL:-admin@dunedin-euchre.local}

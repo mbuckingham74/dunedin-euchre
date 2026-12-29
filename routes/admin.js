@@ -8,7 +8,7 @@ const multer = require('multer');
 const { v4: uuidv4 } = require('uuid');
 
 const db = require('../db/database');
-const { requireAdmin } = require('../middleware/auth');
+const { isAdminAuthenticated, requireAdmin } = require('../middleware/auth');
 const {
   hasValidCsrfToken,
   sendCsrfForbidden,
@@ -1408,7 +1408,7 @@ function getTestingParticipant(requestedParticipantId) {
 
 // ── GET /admin ───────────────────────────────────────────────
 router.get('/', (req, res) => {
-  if (req.session && req.session.adminAuthenticated) {
+  if (isAdminAuthenticated(req)) {
     return res.redirect('/admin/dashboard');
   }
   res.render('admin/login', { error: null, sent: false });

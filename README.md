@@ -60,7 +60,7 @@ docker compose -f docker-compose.dev.yml exec app node scripts/seed-dev.js
 docker compose -f docker-compose.dev.yml down -v
 ```
 
-- App: `http://localhost:3456` (Admin: `http://localhost:3456/admin` — request a magic link for `admin@dunedin-euchre.local`)
+- App: `http://localhost:3456` (Admin: `http://localhost:3456/admin`). In dev, admin sign-in is bypassed automatically (`DEV_BYPASS_AUTH=true` + `NODE_ENV=development`), so opening `http://localhost:3456/admin` goes straight to the dashboard; set `DEV_BYPASS_AUTH=false` if you want to test the magic-link login flow via `http://localhost:8025`.
 - Fake SMTP2GO inbox: `http://localhost:8025` (captured mail, clickable admin magic links, `GET /api/messages` JSON)
 
 The dev defaults are baked into `docker-compose.dev.yml`, so no `.env` file is needed. To override the admin email / session secret / SMTP2GO key locally, set `DEV_ADMIN_EMAIL`, `DEV_SESSION_SECRET`, or `DEV_SMTP2GO_API_KEY` in your shell (or a gitignored `.env.dev` loaded via `--env-file`); never reuse production secrets locally.
