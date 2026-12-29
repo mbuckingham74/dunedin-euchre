@@ -160,7 +160,7 @@
           <a href="/admin/events" class="btn-secondary dashboard-action-button">Open Schedule</a>
           <a href="/admin/notifications" class="btn-secondary dashboard-action-button">Email Notifications</a>
           <a href="/admin/testing" class="btn-secondary dashboard-action-button">Open Testing</a>
-          <a href="/admin/participants" class="btn-secondary dashboard-action-button">Manage Roster</a>
+          <a href="<%= event ? `/admin/participants?eventId=${event.id}` : '/admin/participants' %>" class="btn-secondary dashboard-action-button">Manage Roster</a>
           <a href="/admin/locations" class="btn-secondary dashboard-action-button">Manage Locations</a>
           <% if (event && isEventPublished(event)) { %>
             <a href="<%= buildPublicEventPath(event) %>" target="_blank" rel="noopener noreferrer" class="btn-secondary dashboard-action-button">Open Current Event Page</a>
@@ -197,7 +197,7 @@
         <div class="card-header">
           <div class="admin-card-header-text">
             <h2 class="card-title">Roster</h2>
-            <p class="admin-card-copy">Everyone currently signed up to receive RSVP invitations.</p>
+            <p class="admin-card-copy">Everyone currently signed up to receive RSVP invitations. This is the ongoing shared list for all games, not a single event.</p>
           </div>
         </div>
 
@@ -222,8 +222,8 @@
 
         <div class="admin-actions" style="margin-top:1rem;">
           <a href="/admin/roster" class="btn-secondary">Open Full Roster</a>
-          <a href="/admin/participants" class="btn-secondary">Manage Roster</a>
-          <a href="/admin/participants#add-member" class="btn-secondary">Add Member To Roster</a>
+          <a href="<%= event ? `/admin/participants?eventId=${event.id}` : '/admin/participants' %>" class="btn-secondary">Manage Roster</a>
+          <a href="<%= event ? `/admin/participants?eventId=${event.id}#add-member` : '/admin/participants#add-member' %>" class="btn-secondary">Add Member To Roster</a>
         </div>
       </section>
 

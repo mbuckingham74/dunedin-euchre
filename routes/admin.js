@@ -418,6 +418,20 @@ function parseParticipantIdsInput(value) {
   return values.map(parseParticipantId).filter(Boolean);
 }
 
+// Participant forms carry the event the organizer was viewing so a
+// mutation can redirect straight back to that same event. Accept the
+// historic `selected_event_id`, the plain `event_id`/`eventId` names
+// used by newer forms, and a query-string eventId.
+function resolveSelectedEventId(req) {
+  const body = (req && req.body) || {};
+  const query = (req && req.query) || {};
+  return parseEventId(body.selected_event_id)
+    || parseEventId(body.event_id)
+    || parseEventId(body.eventId)
+    || parseEventId(query.eventId)
+    || parseEventId(query.event_id);
+}
+
 function normalizeEmail(email) {
   return (email || '').trim().toLowerCase();
 }
@@ -1992,19 +2006,32 @@ router.post('/event/:id/delete', requireAdmin, (req, res) => {
 
 // ── GET /admin/participants ───────────────────────────────────
 router.get('/participants', requireAdmin, (req, res) => {
-  const requestedEventId = parseEventId(req.query.eventId);
+  const rawRequestedEventId = req.query.eventId !== undefined
+    ? req.query.eventId
+    : req.query.event_id;
+  const hasExplicitEventId = rawRequestedEventId !== undefined
+    && rawRequestedEventId !== null
+    && String(rawRequestedEventId).trim() !== '';
+  const requestedEventId = parseEventId(rawRequestedEventId);
   const allEvents = getDashboardEventOptions(listProductionEvents());
   const requestedRawEvent = requestedEventId ? getEventById(requestedEventId) : null;
   if (requestedRawEvent && isTestEvent(requestedRawEvent)) {
     return res.redirect(buildTestingRedirect(requestedRawEvent.id));
   }
+
+  // An explicit eventId must never silently fall back to another event:
+  // RSVP edits made against the wrong game are hard to spot afterwards.
+  if (hasExplicitEventId && (!requestedEventId || !requestedRawEvent)) {
+    return res.status(404).send(
+      '<h1 style="font-family:sans-serif;padding:2rem">Event not found.</h1>'
+      + '<p style="font-family:sans-serif;padding:0 2rem">The requested event could not be found, so no event was selected. '
+      + '<a href="/admin/participants">Open participants for the earliest upcoming event</a> or pick an event from the dashboard.</p>'
+    );
+  }
+
   const selectedEvent = requestedEventId
     ? requestedRawEvent
     : (allEvents[0] || null);
-
-  if (requestedEventId && !selectedEvent) {
-    return res.status(404).send('<h1 style="font-family:sans-serif;padding:2rem">Event not found.</h1>');
-  }
 
   const activeParticipantsForEvent = selectedEvent
     ? listActiveParticipantsForEvent(selectedEvent.id)
@@ -2028,6 +2055,7 @@ router.get('/participants', requireAdmin, (req, res) => {
     allEvents,
     buildRsvpPath,
     buildPublicEventPath,
+    formatEventDate,
     formatResponseUpdatedAt,
     getEventTitle,
     getParticipantResponseDetail,
@@ -2044,7 +2072,7 @@ router.get('/participants', requireAdmin, (req, res) => {
 // ── POST /admin/participants ──────────────────────────────────
 router.post('/participants', requireAdmin, (req, res) => {
   const participantInput = normalizeParticipantInput(req.body);
-  const selectedEventId = parseEventId(req.body.selected_event_id);
+  const selectedEventId = resolveSelectedEventId(req);
 
   const validationError = getParticipantValidationError(participantInput);
   if (validationError) {
@@ -2067,7 +2095,7 @@ router.post('/participants', requireAdmin, (req, res) => {
 // ── POST /admin/participants/:id/update ───────────────────────
 router.post('/participants/:id/update', requireAdmin, (req, res) => {
   const participantInput = normalizeParticipantInput(req.body);
-  const selectedEventId = parseEventId(req.body.selected_event_id);
+  const selectedEventId = resolveSelectedEventId(req);
 
   const validationError = getParticipantValidationError(participantInput);
   if (validationError) {
@@ -2107,7 +2135,7 @@ router.post('/participants/:id/update', requireAdmin, (req, res) => {
 
 // ── POST /admin/participants/:id/delete ───────────────────────
 router.post('/participants/:id/delete', requireAdmin, (req, res) => {
-  const selectedEventId = parseEventId(req.body.selected_event_id);
+  const selectedEventId = resolveSelectedEventId(req);
   db.prepare('UPDATE participants SET active = 0 WHERE id = ?').run(req.params.id);
 
   writeAuditLog('delete-participant', { participantId: req.params.id }, req);
@@ -2116,9 +2144,27 @@ router.post('/participants/:id/delete', requireAdmin, (req, res) => {
   res.redirect(buildParticipantsRedirect(selectedEventId));
 });
 
+// ── POST /admin/participants/:id/reactivate ───────────────────
+router.post('/participants/:id/reactivate', requireAdmin, (req, res) => {
+  const selectedEventId = resolveSelectedEventId(req);
+  const participant = db.prepare('SELECT * FROM participants WHERE id = ?')
+    .get(parseParticipantId(req.params.id));
+  if (!participant) {
+    req.session.flash = { type: 'error', message: 'Participant not found.' };
+    return res.redirect(buildParticipantsRedirect(selectedEventId));
+  }
+
+  db.prepare('UPDATE participants SET active = 1 WHERE id = ?').run(participant.id);
+
+  writeAuditLog('reactivate-participant', { participantId: participant.id }, req);
+
+  req.session.flash = `${participant.name} reactivated for all events.`;
+  res.redirect(buildParticipantsRedirect(selectedEventId));
+});
+
 // ── POST /admin/participants/:id/permanent-delete ────────────
 router.post('/participants/:id/permanent-delete', requireAdmin, (req, res) => {
-  const selectedEventId = parseEventId(req.body.selected_event_id);
+  const selectedEventId = resolveSelectedEventId(req);
   const participant = db.prepare('SELECT * FROM participants WHERE id = ?')
     .get(parseParticipantId(req.params.id));
   if (!participant) {
@@ -2139,7 +2185,7 @@ router.post('/participants/:id/permanent-delete', requireAdmin, (req, res) => {
 
 // ── POST /admin/participants/:id/response ───────────────────
 router.post('/participants/:id/response', requireAdmin, (req, res) => {
-  const selectedEventId = parseEventId(req.body.selected_event_id);
+  const selectedEventId = resolveSelectedEventId(req);
   const redirectBase = buildParticipantsRedirect(selectedEventId);
   const redirectAnchor = `#participant-${req.params.id}`;
 

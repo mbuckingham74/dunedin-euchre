@@ -1183,6 +1183,316 @@ test('admin RSVP override shows a validation error when no valid attendee is sel
   assert.match(redirectedBody, /Choose who is coming before saving this RSVP\./);
 });
 
+test('Dashboard Manage Roster and Add Member links preserve the later selected event (UX-04)', async () => {
+  insertParticipant();
+  const earlier = insertEvent({ title: 'Earlier Euchre Night', event_date: '2999-04-15' });
+  const later = insertEvent({ title: 'Later Euchre Night', event_date: '2999-05-15' });
+  const cookie = await signInAsAdmin();
+
+  const response = await request(`${baseUrl}/admin/dashboard?eventId=${later.id}`, {
+    headers: { cookie }
+  });
+  const body = await response.text();
+
+  assert.equal(response.status, 200);
+  assert.match(body, new RegExp(`href="/admin/participants\\?eventId=${later.id}"[^>]*>Manage Roster`));
+  assert.match(
+    body,
+    new RegExp(`href="/admin/participants\\?eventId=${later.id}#add-member"[^>]*>Add Member To Roster`)
+  );
+  assert.doesNotMatch(body, /href="\/admin\/participants"/);
+  assert.doesNotMatch(body, /href="\/admin\/participants#add-member"/);
+  assert.doesNotMatch(body, new RegExp(`href="/admin/participants\\?eventId=${earlier.id}`));
+});
+
+test('Participants page for a later event shows that event and distinguishes scope (UX-04)', async () => {
+  insertParticipant();
+  const earlier = insertEvent({ title: 'Earlier Euchre Night', event_date: '2999-04-15' });
+  const later = insertEvent({ title: 'Later Euchre Night', event_date: '2999-05-15' });
+  const cookie = await signInAsAdmin();
+
+  const response = await request(`${baseUrl}/admin/participants?eventId=${later.id}`, {
+    headers: { cookie }
+  });
+  const body = await response.text();
+
+  assert.equal(response.status, 200);
+  assert.match(body, /Viewing RSVPs & links for:/);
+  assert.match(body, /Later Euchre Night/);
+  assert.match(body, new RegExp(`Edit RSVP for ${later.event_date}`));
+  assert.match(body, new RegExp(`value="${later.id}"[^>]*selected`));
+  assert.doesNotMatch(body, new RegExp(`value="${earlier.id}"[^>]*selected`));
+  assert.match(body, /This event only/);
+  assert.match(body, /All events \(shared directory\)/);
+  assert.match(
+    body,
+    new RegExp(`href="/admin/dashboard\\?eventId=${later.id}"[^>]*>Back to Dashboard`)
+  );
+  assert.match(body, /Edit member \(all events\)/);
+  assert.match(body, /Remove \(all events\)/);
+  assert.match(body, /Delete permanently \(all events\)/);
+  assert.match(body, /data-confirm="Permanently delete Alice Example/);
+  assert.match(body, /Save RSVP for this event/);
+  assert.match(body, /This override applies to this event only/);
+  assert.match(body, new RegExp(`/admin/event/${later.id}/preview\\?participantId=`));
+  const eventIdInputs = body.match(new RegExp(`name="event_id" value="${later.id}"`, 'g')) || [];
+  assert.ok(eventIdInputs.length >= 4, `expected event_id hidden inputs on participant forms, saw ${eventIdInputs.length}`);
+});
+
+test('Saving an RSVP override for the later event only changes that event and redirects back to it (UX-04)', async () => {
+  const participant = insertParticipant({
+    name: 'Pam and Charlie',
+    email: 'pam.charlie@example.com',
+    rsvp_token: 'pam-charlie-token',
+    party_members: JSON.stringify(['Pam', 'Charlie'])
+  });
+  const earlier = insertEvent({ title: 'Earlier Euchre Night', event_date: '2999-04-15' });
+  const later = insertEvent({ title: 'Later Euchre Night', event_date: '2999-05-15' });
+  insertResponse(participant.id, earlier.id, {
+    status: 'no',
+    comment: 'Earlier only note.',
+    attendee_names: null
+  });
+  const cookie = await signInAsAdmin();
+
+  const pageResponse = await request(`${baseUrl}/admin/participants?eventId=${later.id}`, {
+    headers: { cookie }
+  });
+  const csrfToken = extractCsrfToken(await pageResponse.text());
+
+  const responseBody = new URLSearchParams();
+  responseBody.set('_csrf', csrfToken);
+  responseBody.set('event_id', String(later.id));
+  responseBody.set('status', 'yes');
+  responseBody.set('comment', 'Later call-in.');
+  responseBody.append('attendee_names', 'Pam');
+
+  const response = await request(`${baseUrl}/admin/participants/${participant.id}/response`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      cookie
+    },
+    body: responseBody,
+    redirect: 'manual'
+  });
+
+  assert.equal(response.status, 302);
+  assert.equal(
+    response.headers.get('location'),
+    `/admin/participants?eventId=${later.id}#participant-${participant.id}`
+  );
+  assert.deepEqual(
+    db.prepare(`
+      SELECT status, comment, attendee_names
+      FROM responses
+      WHERE participant_id = ? AND event_id = ?
+    `).get(participant.id, later.id),
+    {
+      status: 'yes',
+      comment: 'Later call-in.',
+      attendee_names: '["Pam"]'
+    }
+  );
+  assert.deepEqual(
+    db.prepare(`
+      SELECT status, comment
+      FROM responses
+      WHERE participant_id = ? AND event_id = ?
+    `).get(participant.id, earlier.id),
+    { status: 'no', comment: 'Earlier only note.' }
+  );
+
+  const invalidBody = new URLSearchParams();
+  invalidBody.set('_csrf', csrfToken);
+  invalidBody.set('event_id', String(later.id));
+  invalidBody.set('status', 'yes');
+  invalidBody.append('attendee_names', 'Someone Else');
+
+  const invalidResponse = await request(`${baseUrl}/admin/participants/${participant.id}/response`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      cookie
+    },
+    body: invalidBody,
+    redirect: 'manual'
+  });
+
+  assert.equal(invalidResponse.status, 302);
+  assert.equal(
+    invalidResponse.headers.get('location'),
+    `/admin/participants?eventId=${later.id}#participant-${participant.id}`
+  );
+  assert.equal(
+    db.prepare(`
+      SELECT comment FROM responses
+      WHERE participant_id = ? AND event_id = ?
+    `).get(participant.id, later.id).comment,
+    'Later call-in.'
+  );
+});
+
+test('Adding and updating a participant while viewing the later event keeps eventId on redirect (UX-04)', async () => {
+  const existing = insertParticipant({
+    name: 'Existing Person',
+    email: 'existing@example.com',
+    rsvp_token: 'existing-token'
+  });
+  insertParticipant({
+    name: 'Clash Person',
+    email: 'clash@example.com',
+    rsvp_token: 'clash-token'
+  });
+  insertEvent({ title: 'Earlier Euchre Night', event_date: '2999-04-15' });
+  const later = insertEvent({ title: 'Later Euchre Night', event_date: '2999-05-15' });
+  const cookie = await signInAsAdmin();
+  const expectedLocation = `/admin/participants?eventId=${later.id}`;
+
+  const addResponse = await request(`${baseUrl}/admin/participants`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', cookie },
+    body: new URLSearchParams({
+      event_id: String(later.id),
+      email: 'new.person@example.com',
+      party_member_names: 'New Person'
+    }),
+    redirect: 'manual'
+  });
+  assert.equal(addResponse.status, 302);
+  assert.equal(addResponse.headers.get('location'), expectedLocation);
+  assert.ok(db.prepare('SELECT * FROM participants WHERE email = ?').get('new.person@example.com'));
+
+  const invalidAddResponse = await request(`${baseUrl}/admin/participants`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', cookie },
+    body: new URLSearchParams({
+      event_id: String(later.id),
+      email: '',
+      party_member_names: ''
+    }),
+    redirect: 'manual'
+  });
+  assert.equal(invalidAddResponse.status, 302);
+  assert.equal(invalidAddResponse.headers.get('location'), expectedLocation);
+
+  const updateResponse = await request(`${baseUrl}/admin/participants/${existing.id}/update`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', cookie },
+    body: new URLSearchParams({
+      event_id: String(later.id),
+      email: 'renamed@example.com',
+      party_member_names: 'Renamed Person'
+    }),
+    redirect: 'manual'
+  });
+  assert.equal(updateResponse.status, 302);
+  assert.equal(updateResponse.headers.get('location'), expectedLocation);
+  assert.equal(
+    db.prepare('SELECT email FROM participants WHERE id = ?').get(existing.id).email,
+    'renamed@example.com'
+  );
+
+  const conflictResponse = await request(`${baseUrl}/admin/participants/${existing.id}/update`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', cookie },
+    body: new URLSearchParams({
+      event_id: String(later.id),
+      email: 'clash@example.com',
+      party_member_names: 'Renamed Person'
+    }),
+    redirect: 'manual'
+  });
+  assert.equal(conflictResponse.status, 302);
+  assert.equal(conflictResponse.headers.get('location'), expectedLocation);
+});
+
+test('Deactivating, reactivating, and permanently deleting while viewing the later event keeps eventId on redirect (UX-04)', async () => {
+  const participant = insertParticipant();
+  const inactive = insertParticipant({
+    name: 'Inactive Person',
+    email: 'inactive.person@example.com',
+    rsvp_token: 'inactive-person-token',
+    active: 0
+  });
+  insertEvent({ title: 'Earlier Euchre Night', event_date: '2999-04-15' });
+  const later = insertEvent({ title: 'Later Euchre Night', event_date: '2999-05-15' });
+  const cookie = await signInAsAdmin();
+  const expectedLocation = `/admin/participants?eventId=${later.id}`;
+
+  const deleteResponse = await request(`${baseUrl}/admin/participants/${participant.id}/delete`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', cookie },
+    body: new URLSearchParams({ event_id: String(later.id) }),
+    redirect: 'manual'
+  });
+  assert.equal(deleteResponse.status, 302);
+  assert.equal(deleteResponse.headers.get('location'), expectedLocation);
+  assert.equal(db.prepare('SELECT active FROM participants WHERE id = ?').get(participant.id).active, 0);
+
+  const reactivateResponse = await request(`${baseUrl}/admin/participants/${participant.id}/reactivate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', cookie },
+    body: new URLSearchParams({ event_id: String(later.id) }),
+    redirect: 'manual'
+  });
+  assert.equal(reactivateResponse.status, 302);
+  assert.equal(reactivateResponse.headers.get('location'), expectedLocation);
+  assert.equal(db.prepare('SELECT active FROM participants WHERE id = ?').get(participant.id).active, 1);
+
+  const permanentResponse = await request(`${baseUrl}/admin/participants/${inactive.id}/permanent-delete`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', cookie },
+    body: new URLSearchParams({ event_id: String(later.id) }),
+    redirect: 'manual'
+  });
+  assert.equal(permanentResponse.status, 302);
+  assert.equal(permanentResponse.headers.get('location'), expectedLocation);
+  assert.equal(db.prepare('SELECT * FROM participants WHERE id = ?').get(inactive.id), undefined);
+});
+
+test('Participants page with an explicit invalid eventId does not silently fall back to another event (UX-04)', async () => {
+  const earlier = insertEvent({ title: 'Earlier Euchre Night', event_date: '2999-04-15' });
+  const cookie = await signInAsAdmin();
+
+  for (const query of ['eventId=999999', 'eventId=abc']) {
+    const response = await request(`${baseUrl}/admin/participants?${query}`, {
+      headers: { cookie }
+    });
+    const body = await response.text();
+    assert.equal(response.status, 404, query);
+    assert.match(body, /Event not found\./);
+    assert.doesNotMatch(body, /Viewing RSVPs/);
+  }
+
+  const validResponse = await request(`${baseUrl}/admin/participants?eventId=${earlier.id}`, {
+    headers: { cookie }
+  });
+  assert.equal(validResponse.status, 200);
+  assert.match(await validResponse.text(), /Viewing RSVPs & links for:/);
+});
+
+test('UX-04 scope changes introduce no inline handlers and keep confirm/modal wiring', () => {
+  const participants = fs.readFileSync(path.join(__dirname, '../views/admin/participants.ejs'), 'utf8');
+  const dashboard = fs.readFileSync(path.join(__dirname, '../views/admin/dashboard.ejs'), 'utf8');
+  const roster = fs.readFileSync(path.join(__dirname, '../views/admin/roster.ejs'), 'utf8');
+
+  for (const [label, source] of [['participants', participants], ['dashboard', dashboard], ['roster', roster]]) {
+    assert.doesNotMatch(source, /\son[a-z]+\s*=/i, `${label} should not contain inline handlers`);
+  }
+  assert.match(participants, /data-confirm="Permanently delete/);
+  assert.match(participants, /data-confirm="Reactivate/);
+  assert.match(participants, /data-confirm="Remove \(deactivate\)/);
+  assert.match(participants, /data-modal-backdrop="edit-modal"/);
+  assert.match(participants, /data-modal-backdrop="response-modal"/);
+  assert.match(participants, /data-close-modal="edit-modal"/);
+  assert.match(participants, /data-close-modal="response-modal"/);
+  assert.match(participants, /name="event_id"/);
+  assert.match(participants, /preview\?participantId=/);
+  assert.match(dashboard, /participants\?eventId=/);
+  assert.match(roster, /ongoing shared list for all games/);
+});
+
 test('admin preview route renders the guest RSVP page in isolated preview mode', async () => {
   const participant = insertParticipant({
     name: 'Pam and Charlie',
