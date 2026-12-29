@@ -261,35 +261,35 @@ function parsePublicSlugInput(value) {
 
   // Reject path traversal and control characters before normalization
   if (/\.\.|%2e%2f|%2f%2e|%252e|%252f|0x2e|0x2f|[\x00-\x1f\x7f]/.test(rawValue)) {
-    return { value: null, error: 'Public URL slug contains invalid characters.' };
+    return { value: null, error: 'Custom event-page link ending contains invalid characters.' };
   }
 
   const normalized = normalizePublicSlug(rawValue);
   if (!normalized) {
     return {
       value: null,
-      error: 'Public URL slug must include at least one letter or number.'
+      error: 'Custom event-page link ending must include at least one letter or number.'
     };
   }
 
   if (normalized.length < MIN_PUBLIC_SLUG_LENGTH || normalized.length > MAX_PUBLIC_SLUG_LENGTH) {
     return {
       value: null,
-      error: `Public URL slug must be ${MIN_PUBLIC_SLUG_LENGTH}-${MAX_PUBLIC_SLUG_LENGTH} characters after cleanup.`
+      error: `Custom event-page link ending must be ${MIN_PUBLIC_SLUG_LENGTH}-${MAX_PUBLIC_SLUG_LENGTH} characters after cleanup.`
     };
   }
 
   if (/^\d+$/.test(normalized)) {
     return {
       value: null,
-      error: 'Public URL slug cannot be only numbers.'
+      error: 'Custom event-page link ending cannot be only numbers.'
     };
   }
 
   if (RESERVED_PUBLIC_SLUGS.has(normalized)) {
     return {
       value: null,
-      error: 'That public URL slug is reserved. Choose something more specific.'
+      error: 'That custom event-page link ending is reserved. Choose something more specific.'
     };
   }
 

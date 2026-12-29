@@ -4386,3 +4386,263 @@ test('quick-create from the events schedule returns to the scheduled entry inste
     arrival_notes: 'Use the side entrance.'
   });
 });
+
+test('UX-07 edit validation preserves the new arrival note and attempted slug and opens Optional link settings', async () => {
+  const location = insertLocation({ name: 'Harbor Hall' });
+  const event = insertEvent({
+    title: 'Original Title',
+    event_date: '2999-05-23',
+    location_id: location.id,
+    location_name: 'Harbor Hall',
+    arrival_notes: 'Original note.',
+    notes: 'Original note.',
+    is_published: 0
+  });
+  const cookie = await signInAsAdmin();
+
+  const response = await request(`${baseUrl}/admin/event/${event.id}/update`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      cookie
+    },
+    body: new URLSearchParams({
+      title: 'Updated Title',
+      public_slug: 'x',
+      event_date: '2999-05-23',
+      location_id: String(location.id),
+      start_time: '17:30',
+      end_time: '20:30',
+      arrival_notes: 'Updated arrival note for everyone.',
+      is_published: '1',
+      show_public_roster: '1'
+    }),
+    redirect: 'manual'
+  });
+
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get('location'), `/admin/event/${event.id}/edit`);
+  assert.deepEqual(
+    db.prepare('SELECT title, public_slug, arrival_notes FROM events WHERE id = ?').get(event.id),
+    { title: 'Original Title', public_slug: null, arrival_notes: 'Original note.' }
+  );
+
+  const pageResponse = await request(`${baseUrl}/admin/event/${event.id}/edit`, {
+    headers: { cookie }
+  });
+  const body = await pageResponse.text();
+
+  assert.equal(pageResponse.status, 200);
+  assert.match(body, /Custom event-page link ending must be 3-80 characters/);
+  assert.match(body, /role="alert" class="form-field-error">Custom event-page link ending must be 3-80/);
+  assert.match(body, /Updated arrival note for everyone\./);
+  assert.match(body, /name="public_slug"[^>]*value="x"/);
+  assert.match(body, /value="Updated Title"/);
+  assert.match(body, /<details[^>]*\bopen\b[^>]*>\s*<summary>Optional link settings<\/summary>/);
+  assert.match(body, /Custom event-page link ending/);
+  assert.doesNotMatch(body, /Public URL slug/);
+
+  const order = ['name="event_date"', 'name="location_id"', 'name="start_time"', 'name="end_time"', 'name="title"', 'name="arrival_notes"', 'name="public_slug"']
+    .map(marker => body.indexOf(marker));
+  assert.ok(order.every(index => index >= 0), `missing form marker in ${order}`);
+  assert.deepEqual(order, [...order].sort((a, b) => a - b));
+
+  assert.match(body, /invited guests who opened their personal RSVP link/);
+  assert.match(body, /does not send email invitations/);
+  assert.match(body, /uninvited visitors cannot open the event page/);
+  assert.match(body, /hide attendee names on the event page/);
+  assert.match(body, /attendee names on the event page\. Leave unchecked to hide attendee names/);
+
+  // The session draft is cleared on render: a fresh visit shows saved values.
+  const secondResponse = await request(`${baseUrl}/admin/event/${event.id}/edit`, {
+    headers: { cookie }
+  });
+  const secondBody = await secondResponse.text();
+  assert.equal(secondResponse.status, 200);
+  assert.doesNotMatch(secondBody, /name="public_slug"[^>]*value="x"/);
+  assert.match(secondBody, /Original note\./);
+});
+
+test('UX-07 create validation preserves entered values, shows the future-draft rule, and reopens the create form', async () => {
+  const location = insertLocation({ name: 'Harbor Hall' });
+  const cookie = await signInAsAdmin();
+
+  const response = await request(`${baseUrl}/admin/event`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      cookie
+    },
+    body: new URLSearchParams({
+      title: 'Preserved Future Game',
+      public_slug: 'x',
+      event_date: '2999-05-23',
+      location_id: String(location.id),
+      start_time: '17:30',
+      end_time: '20:30',
+      arrival_notes: 'Bring snacks to share.',
+      is_published: '1',
+      show_public_roster: '1'
+    }),
+    redirect: 'manual'
+  });
+
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get('location'), '/admin/dashboard');
+  assert.equal(
+    db.prepare('SELECT COUNT(*) AS count FROM events WHERE title = ?').get('Preserved Future Game').count,
+    0
+  );
+
+  const pageResponse = await request(`${baseUrl}/admin/dashboard`, {
+    headers: { cookie }
+  });
+  const body = await pageResponse.text();
+
+  assert.equal(pageResponse.status, 200);
+  assert.match(body, /Custom event-page link ending must be 3-80 characters/);
+  assert.match(body, /New future games start as drafts until you review and publish them\./);
+  assert.match(body, /id="create-form"[^>]*style="display:block/);
+
+  const createSection = body.slice(body.indexOf('id="create-form"'));
+  const order = ['name="event_date"', 'name="location_id"', 'name="start_time"', 'name="end_time"', 'name="title"', 'name="arrival_notes"', 'name="public_slug"']
+    .map(marker => createSection.indexOf(marker));
+  assert.ok(order.every(index => index >= 0), `missing create-form marker in ${order}`);
+  assert.deepEqual(order, [...order].sort((a, b) => a - b));
+
+  assert.match(createSection, /value="Preserved Future Game"/);
+  assert.match(createSection, /name="event_date"[^>]*value="2999-05-23"/);
+  assert.match(createSection, new RegExp(`<option\\s+value="${location.id}"\\s+selected`));
+  assert.match(createSection, /name="start_time"[^>]*value="17:30"/);
+  assert.match(createSection, /name="end_time"[^>]*value="20:30"/);
+  assert.match(createSection, /Bring snacks to share\./);
+  assert.match(createSection, /name="show_public_roster"[^>]*checked/);
+  assert.match(createSection, /name="is_published"[^>]*checked/);
+  assert.match(createSection, /name="public_slug"[^>]*value="x"/);
+  assert.match(createSection, /<details[^>]*\bopen\b[^>]*>\s*<summary>Optional link settings<\/summary>/);
+  assert.match(createSection, /does not send email invitations/);
+  assert.doesNotMatch(createSection, /Public URL slug/);
+
+  const secondResponse = await request(`${baseUrl}/admin/dashboard`, {
+    headers: { cookie }
+  });
+  const secondBody = await secondResponse.text();
+  assert.match(secondBody, /id="create-form"[^>]*style="display:none/);
+  assert.doesNotMatch(secondBody.slice(secondBody.indexOf('id="create-form"')), /name="public_slug"[^>]*value="x"/);
+});
+
+test('UX-07 schedule quick-create validation preserves the arrival note in the reopened modal', async () => {
+  insertLocation({ name: 'Harbor Hall' });
+  const dateKey = getNextScheduledDateKey();
+  const cookie = await signInAsAdmin();
+
+  const response = await request(`${baseUrl}/admin/event`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      cookie
+    },
+    body: new URLSearchParams({
+      return_to: 'events',
+      title: 'Dunedin Euchre Night',
+      public_slug: '',
+      event_date: dateKey,
+      location_id: '',
+      start_time: '18:00',
+      end_time: '21:00',
+      arrival_notes: 'Side entrance note for schedule.'
+    }),
+    redirect: 'manual'
+  });
+
+  assert.equal(response.status, 302);
+  assert.equal(
+    response.headers.get('location'),
+    `/admin/events?createDate=${dateKey}#scheduled-${dateKey}`
+  );
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM events').get().count, 0);
+
+  const pageResponse = await request(`${baseUrl}/admin/events?createDate=${dateKey}`, {
+    headers: { cookie }
+  });
+  const body = await pageResponse.text();
+
+  assert.equal(pageResponse.status, 200);
+  assert.match(body, /Title, date, location, and start\/end time are required\./);
+  assert.match(body, /New future games start as drafts until you review and publish them\./);
+
+  const modalSection = body.slice(body.indexOf(`id="create-modal-${dateKey}"`));
+  assert.match(modalSection, /Side entrance note for schedule\./);
+  assert.match(modalSection, /role="alert" class="form-field-error">Choose a saved location\./);
+});
+
+test('UX-07 future creation still saves as draft, editing can publish, and clean guests get 404 until their RSVP link', async () => {
+  const location = insertLocation({ name: 'Harbor Hall' });
+  const participant = insertParticipant({
+    name: 'Guest Ava',
+    email: 'ava.ux07@example.com',
+    rsvp_token: 'ux07-ava-token'
+  });
+  const cookie = await signInAsAdmin();
+
+  const createResponse = await request(`${baseUrl}/admin/event`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      cookie
+    },
+    body: new URLSearchParams({
+      title: 'UX07 Future Game',
+      public_slug: 'ux07-future-game',
+      event_date: '2999-05-23',
+      location_id: String(location.id),
+      start_time: '18:00',
+      end_time: '21:00',
+      arrival_notes: 'Planning ahead.',
+      is_published: '1'
+    }),
+    redirect: 'manual'
+  });
+
+  assert.equal(createResponse.status, 302);
+  const created = db.prepare('SELECT id, is_published FROM events WHERE title = ?').get('UX07 Future Game');
+  assert.equal(created.is_published, 0);
+
+  const updateResponse = await request(`${baseUrl}/admin/event/${created.id}/update`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      cookie
+    },
+    body: new URLSearchParams({
+      title: 'UX07 Future Game',
+      public_slug: 'ux07-future-game',
+      event_date: '2999-05-23',
+      location_id: String(location.id),
+      start_time: '18:00',
+      end_time: '21:00',
+      arrival_notes: 'Planning ahead.',
+      is_published: '1'
+    }),
+    redirect: 'manual'
+  });
+
+  assert.equal(updateResponse.status, 302);
+  const published = db.prepare('SELECT * FROM events WHERE id = ?').get(created.id);
+  assert.equal(published.is_published, 1);
+
+  const cleanResponse = await request(`${baseUrl}/e/ux07-future-game`);
+  assert.equal(cleanResponse.status, 404);
+
+  const rsvpResponse = await request(`${baseUrl}${buildRsvpPath(participant, published)}`);
+  assert.equal(rsvpResponse.status, 200);
+  const inviteCookie = getSessionCookie(rsvpResponse);
+  assert.ok(inviteCookie);
+
+  const eventResponse = await request(`${baseUrl}/e/ux07-future-game`, {
+    headers: { cookie: inviteCookie }
+  });
+  const eventBody = await eventResponse.text();
+  assert.equal(eventResponse.status, 200);
+  assert.match(eventBody, /UX07 Future Game/);
+});

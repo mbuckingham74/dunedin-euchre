@@ -486,18 +486,161 @@ function normalizeEventInput(body) {
   };
 }
 
-function getEventValidationError(eventInput) {
-  if (!(
-    eventInput.title &&
-    eventInput.event_date &&
-    (eventInput.location_id || eventInput.location_name) &&
-    eventInput.start_time &&
-    eventInput.end_time
-  )) {
-    return 'Title, date, location, and start/end time are required.';
+const PUBLIC_SLUG_CONFLICT_MESSAGE = 'That custom event-page link ending is already in use, including any older redirected event links.';
+
+function isValidEventDateValue(value) {
+  const match = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(value || '');
+  if (!match) return false;
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const date = new Date(year, month - 1, day, 12);
+  return date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day;
+}
+
+function isValidEventTimeValue(value) {
+  return /^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/.test(value || '');
+}
+
+function getEventValidationDetails(eventInput) {
+  const fieldErrors = {};
+
+  if (!eventInput.title) fieldErrors.title = 'Title is required.';
+  if (!eventInput.event_date) fieldErrors.event_date = 'Date is required.';
+  if (!(eventInput.location_id || eventInput.location_name)) {
+    fieldErrors.location_id = 'Choose a saved location.';
+  }
+  if (!eventInput.start_time) fieldErrors.start_time = 'Start time is required.';
+  if (!eventInput.end_time) fieldErrors.end_time = 'End time is required.';
+
+  if (Object.keys(fieldErrors).length > 0) {
+    return {
+      message: 'Title, date, location, and start/end time are required.',
+      field: Object.keys(fieldErrors)[0],
+      fieldErrors
+    };
   }
 
-  return eventInput.public_slug_error || null;
+  if (!isValidEventDateValue(eventInput.event_date)) {
+    const message = 'Enter a valid date.';
+    return { message, field: 'event_date', fieldErrors: { event_date: message } };
+  }
+
+  if (!isValidEventTimeValue(eventInput.start_time)) {
+    const message = 'Enter a valid start time.';
+    return { message, field: 'start_time', fieldErrors: { start_time: message } };
+  }
+
+  if (!isValidEventTimeValue(eventInput.end_time)) {
+    const message = 'Enter a valid end time.';
+    return { message, field: 'end_time', fieldErrors: { end_time: message } };
+  }
+
+  if (eventInput.end_time <= eventInput.start_time) {
+    const message = 'End time must be after start time.';
+    return { message, field: 'end_time', fieldErrors: { end_time: message } };
+  }
+
+  if (eventInput.public_slug_error) {
+    return {
+      message: eventInput.public_slug_error,
+      field: 'public_slug',
+      fieldErrors: { public_slug: eventInput.public_slug_error }
+    };
+  }
+
+  return { message: null, field: null, fieldErrors };
+}
+
+function getEventValidationError(eventInput) {
+  return getEventValidationDetails(eventInput).message;
+}
+
+function getRawEventFormString(body, fieldName) {
+  const value = body ? body[fieldName] : '';
+  if (Array.isArray(value)) return value.length > 0 ? String(value[0]) : '';
+  return value === null || value === undefined ? '' : String(value);
+}
+
+// Capture the organizer's raw submitted values so a validation failure can
+// re-render the same form with every edit intact (PRG + session draft,
+// cleared on the render that consumes it). Raw values are used on purpose:
+// a 1-character attempted slug must come back exactly as typed, not as the
+// normalized (null) slug that failed validation.
+function buildEventFormDraftValues(body) {
+  return {
+    title: getRawEventFormString(body, 'title'),
+    public_slug: getRawEventFormString(body, 'public_slug'),
+    event_date: getRawEventFormString(body, 'event_date'),
+    location_id: getRawEventFormString(body, 'location_id'),
+    location_name: getRawEventFormString(body, 'location_name'),
+    location_address: getRawEventFormString(body, 'location_address'),
+    start_time: getRawEventFormString(body, 'start_time'),
+    end_time: getRawEventFormString(body, 'end_time'),
+    arrival_notes: getRawEventFormString(body, 'arrival_notes'),
+    is_published: body && body.is_published ? 1 : 0,
+    show_public_roster: body && body.show_public_roster ? 1 : 0
+  };
+}
+
+function storeEventFormDraft(req, draft) {
+  if (req.session) {
+    req.session.eventFormDraft = draft;
+    req.session.flash = { type: 'error', message: draft.error };
+  }
+}
+
+function failEventForm(req, res, options) {
+  const draft = {
+    kind: options.kind,
+    eventId: options.eventId || null,
+    values: buildEventFormDraftValues(req.body),
+    error: options.error,
+    fieldErrors: options.fieldErrors || {}
+  };
+  storeEventFormDraft(req, draft);
+  return res.redirect(options.redirectPath);
+}
+
+function takeEventFormDraft(req, kind, eventId = null) {
+  const draft = req.session && req.session.eventFormDraft;
+  if (!draft || draft.kind !== kind) return null;
+  if (eventId !== null && eventId !== undefined && Number(draft.eventId) !== Number(eventId)) {
+    return null;
+  }
+
+  delete req.session.eventFormDraft;
+  return draft;
+}
+
+function clearEventFormDraft(req) {
+  if (req.session) {
+    delete req.session.eventFormDraft;
+  }
+}
+
+// Overlay attempted values on the saved event (or a blank base for create)
+// so the re-rendered form shows exactly what the organizer typed. Saved
+// location name/address are only used as the legacy fallback when the
+// submitted form carried no location_name/address of its own.
+function buildEventFormDisplayEvent(existingEvent, draftValues) {
+  const base = existingEvent || {};
+  return {
+    ...base,
+    title: draftValues.title,
+    public_slug: draftValues.public_slug,
+    event_date: draftValues.event_date,
+    location_id: draftValues.location_id === '' ? null : draftValues.location_id,
+    location_name: draftValues.location_name || base.location_name || null,
+    location_address: draftValues.location_address || base.location_address || null,
+    start_time: draftValues.start_time,
+    end_time: draftValues.end_time,
+    arrival_notes: draftValues.arrival_notes,
+    notes: draftValues.arrival_notes,
+    is_published: draftValues.is_published,
+    show_public_roster: draftValues.show_public_roster
+  };
 }
 
 function getParticipantValidationError(participantInput) {
@@ -1277,6 +1420,11 @@ router.get('/dashboard', requireAdmin, (req, res) => {
     recentResponses = listRecentResponses(roster, { limit: 5 });
   }
 
+  const eventFormDraft = takeEventFormDraft(req, 'create');
+  const createFormEvent = eventFormDraft
+    ? buildEventFormDisplayEvent(null, eventFormDraft.values)
+    : null;
+
   const dashboardSchedule = buildMonthlyEventHistory(allEvents, { monthsAhead: 3 });
   const upcomingDashboardEntries = dashboardSchedule.upcomingEntries.slice(0, 3);
   const rosterPreview = inviteParticipants.slice(0, 5);
@@ -1317,6 +1465,9 @@ router.get('/dashboard', requireAdmin, (req, res) => {
     buildPublicEventPath,
     buildEventEditPath,
     baseUrl: BASE_URL,
+    createFormEvent,
+    createFormFieldErrors: eventFormDraft ? eventFormDraft.fieldErrors : {},
+    createFormVisible: Boolean(eventFormDraft),
     flash: req.session.flash || null
   });
   delete req.session.flash;
@@ -1431,9 +1582,15 @@ router.get('/event/:id/edit', requireAdmin, (req, res) => {
   const { counts } = getRosterWithCounts(event.id);
   const publicSlugHistory = listEventPublicSlugs(event.id);
   const previousPublicSlugs = publicSlugHistory.filter(entry => !Number(entry.is_current));
+  const eventFormDraft = takeEventFormDraft(req, 'update', event.id);
+  const formEvent = eventFormDraft
+    ? buildEventFormDisplayEvent(event, eventFormDraft.values)
+    : event;
 
   res.render('admin/event-edit', {
     event,
+    formEvent,
+    eventFormFieldErrors: eventFormDraft ? eventFormDraft.fieldErrors : {},
     locations,
     inviteParticipants,
     counts,
@@ -1852,21 +2009,29 @@ router.post('/event', requireAdmin, (req, res) => {
     };
   }
   const returnToEvents = shouldReturnToEvents(req.body);
+  const draftKind = returnToEvents ? 'events-create' : 'create';
+  const failureRedirect = returnToEvents
+    ? buildEventsCreateRedirect(eventInput.event_date)
+    : '/admin/dashboard';
 
-  const validationError = getEventValidationError(eventInput);
-  if (validationError) {
-    req.session.flash = validationError;
-    return res.redirect(returnToEvents
-      ? buildEventsCreateRedirect(eventInput.event_date)
-      : '/admin/dashboard');
+  const validation = getEventValidationDetails(eventInput);
+  if (validation.message) {
+    return failEventForm(req, res, {
+      kind: draftKind,
+      error: validation.message,
+      fieldErrors: validation.fieldErrors,
+      redirectPath: failureRedirect
+    });
   }
 
   const locationDetails = resolveEventLocationDetails(eventInput);
   if (locationDetails.error) {
-    req.session.flash = locationDetails.error;
-    return res.redirect(returnToEvents
-      ? buildEventsCreateRedirect(eventInput.event_date)
-      : '/admin/dashboard');
+    return failEventForm(req, res, {
+      kind: draftKind,
+      error: locationDetails.error,
+      fieldErrors: { location_id: locationDetails.error },
+      redirectPath: failureRedirect
+    });
   }
 
   try {
@@ -1914,6 +2079,7 @@ router.post('/event', requireAdmin, (req, res) => {
       return created;
     })();
 
+    clearEventFormDraft(req);
     req.session.flash = forcedFutureDraft
       ? 'Event created as a draft. Future-dated events can be published later from the dashboard.'
       : 'Event created successfully.';
@@ -1922,10 +2088,12 @@ router.post('/event', requireAdmin, (req, res) => {
       : buildDashboardRedirect(result.lastInsertRowid));
   } catch (error) {
     if (isPublicSlugConflictError(error) || isPublicSlugUniqueConstraint(error)) {
-      req.session.flash = 'That public URL slug is already in use, including any older redirected event links.';
-      return res.redirect(returnToEvents
-        ? buildEventsCreateRedirect(eventInput.event_date)
-        : '/admin/dashboard');
+      return failEventForm(req, res, {
+        kind: draftKind,
+          error: PUBLIC_SLUG_CONFLICT_MESSAGE,
+        fieldErrors: { public_slug: PUBLIC_SLUG_CONFLICT_MESSAGE },
+        redirectPath: failureRedirect
+      });
     }
     throw error;
   }
@@ -1940,16 +2108,26 @@ router.post('/event/:id/update', requireAdmin, (req, res) => {
 
   const nextAction = String(req.body.next_action || '').trim().toLowerCase();
   const eventInput = normalizeEventInput(req.body);
-  const validationError = getEventValidationError(eventInput);
-  if (validationError) {
-    req.session.flash = validationError;
-    return res.redirect(buildEventEditPath(existing.id));
+  const validation = getEventValidationDetails(eventInput);
+  if (validation.message) {
+    return failEventForm(req, res, {
+      kind: 'update',
+      eventId: existing.id,
+      error: validation.message,
+      fieldErrors: validation.fieldErrors,
+      redirectPath: buildEventEditPath(existing.id)
+    });
   }
 
   const locationDetails = resolveEventLocationDetails(eventInput, existing);
   if (locationDetails.error) {
-    req.session.flash = locationDetails.error;
-    return res.redirect(buildEventEditPath(existing.id));
+    return failEventForm(req, res, {
+      kind: 'update',
+      eventId: existing.id,
+      error: locationDetails.error,
+      fieldErrors: { location_id: locationDetails.error },
+      redirectPath: buildEventEditPath(existing.id)
+    });
   }
 
   try {
@@ -1995,11 +2173,18 @@ router.post('/event/:id/update', requireAdmin, (req, res) => {
     })();
   } catch (error) {
     if (isPublicSlugConflictError(error) || isPublicSlugUniqueConstraint(error)) {
-      req.session.flash = 'That public URL slug is already in use, including any older redirected event links.';
-      return res.redirect(buildEventEditPath(existing.id));
+      return failEventForm(req, res, {
+        kind: 'update',
+        eventId: existing.id,
+          error: PUBLIC_SLUG_CONFLICT_MESSAGE,
+        fieldErrors: { public_slug: PUBLIC_SLUG_CONFLICT_MESSAGE },
+        redirectPath: buildEventEditPath(existing.id)
+      });
     }
     throw error;
   }
+
+  clearEventFormDraft(req);
 
   if (nextAction === 'preview') {
     req.session.flash = 'Event updated. Review the invite preview before sending.';
@@ -2779,10 +2964,12 @@ router.get('/events', requireAdmin, (req, res) => {
   const events = listEventsWithResponseStats().filter(event => !isTestEvent(event));
   const history = buildMonthlyEventHistory(events, { monthsAhead: 12 });
   const activeCreateDate = (req.query.createDate || '').trim() || null;
+  const scheduledCreateDraft = takeEventFormDraft(req, 'events-create');
 
   res.render('admin/events', {
     ...history,
     activeCreateDate,
+    scheduledCreateDraft,
     locations: listLocations(),
     formatEventDate,
     formatTime,

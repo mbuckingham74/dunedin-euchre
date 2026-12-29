@@ -14,7 +14,9 @@
   <div class="admin-content">
 
     <% if (flash) { %>
-      <div class="flash-msg"><%= flash %></div>
+      <% const flashMessage = typeof flash === 'string' ? flash : flash.message; %>
+      <% const flashTone = flash && flash.type === 'error' ? ' flash-msg-error' : ''; %>
+      <div class="flash-msg<%= flashTone %>"<%= flashTone ? ' role="alert"' : '' %>><%= flashMessage %></div>
     <% } %>
 
     <img src="/images/dunedin-logo-transparent.png" alt="Dunedin Euchre" class="dashboard-logo">
@@ -87,7 +89,7 @@
                 <% if (isEventPublished(event)) { %>
                   <a href="<%= publicPath %>" target="_blank" rel="noopener noreferrer" class="rsvp-link-preview"><%= baseUrl + publicPath %></a>
                 <% } else { %>
-                  <p class="dashboard-detail-meta">Draft only. Publish the event to make the event page available to invited guests.</p>
+                  <p class="dashboard-detail-meta">Draft only. Publish the event page to make it available to invited guests who opened their personal RSVP link (and admins). Publishing does not send invitations, and uninvited visitors cannot open it.</p>
                 <% } %>
 
                 <% if (event.public_slug) { %>
@@ -155,7 +157,7 @@
         </div>
 
         <div class="dashboard-action-stack">
-          <button type="button" class="btn-primary dashboard-action-button" data-form-toggle="create-form" aria-controls="create-form" aria-expanded="false">+ New Event</button>
+          <button type="button" class="btn-primary dashboard-action-button" data-form-toggle="create-form" aria-controls="create-form" aria-expanded="<%= createFormVisible ? 'true' : 'false' %>">+ New Event</button>
           <a href="/admin/events" class="btn-secondary dashboard-action-button">Open Schedule</a>
           <a href="/admin/notifications" class="btn-secondary dashboard-action-button">Email Notifications</a>
           <a href="/admin/testing" class="btn-secondary dashboard-action-button">Open Testing</a>
@@ -341,7 +343,7 @@
       </section>
     </div>
 
-    <section id="create-form" class="card admin-card dashboard-form-card" style="display:none;margin-top:1.5rem;">
+    <section id="create-form" class="card admin-card dashboard-form-card" style="display:<%= createFormVisible ? 'block' : 'none' %>;margin-top:1.5rem;">
       <div class="card-header">
         <div class="admin-card-header-text">
           <h2 class="card-title">Create New Event</h2>
@@ -351,10 +353,10 @@
 
       <form method="POST" action="/admin/event">
         <input type="hidden" name="_csrf" value="<%= _csrf %>">
-        <%- include('../partials/event-form', { event: null, locations: locations }) %>
+        <%- include('../partials/event-form', { event: createFormEvent, locations: locations, fieldErrors: createFormFieldErrors, isCreateForm: true }) %>
         <div class="admin-actions" style="margin-top:1rem;">
           <button type="submit" class="btn-primary">Create Event</button>
-          <button type="button" class="btn-secondary" data-form-toggle="create-form" aria-controls="create-form" aria-expanded="false">Cancel</button>
+          <button type="button" class="btn-secondary" data-form-toggle="create-form" aria-controls="create-form" aria-expanded="<%= createFormVisible ? 'true' : 'false' %>">Cancel</button>
         </div>
       </form>
     </section>

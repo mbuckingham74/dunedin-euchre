@@ -1488,6 +1488,24 @@ input[type="file"].form-input { padding: 0.4rem; }
   font-size: 0.9rem;
   color: var(--gray-500);
 }
+.form-field-error {
+  margin: 0.45rem 0 0;
+  font-size: 0.9rem;
+  color: var(--danger-text);
+}
+.event-form-details {
+  border: 1px solid var(--gray-200);
+  border-radius: 6px;
+  padding: 0.75rem 1rem;
+  background: var(--surface);
+}
+.event-form-details summary {
+  cursor: pointer;
+  font-family: system-ui, sans-serif;
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--gray-700);
+}
 .party-member-group {
   min-width: min(420px, 100%);
 }
