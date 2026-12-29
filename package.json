@@ -15,20 +15,17 @@
     "security:scan:image": "bash scripts/trivy-scan.sh image"
   },
   "dependencies": {
-    "better-sqlite3": "^12.11.1",
-    "dotenv": "^16.4.5",
-    "ejs": "^3.1.10",
-    "express": "^4.22.3",
+    "better-sqlite3": "^13.2.0",
+    "dotenv": "^18.0.10",
+    "ejs": "^7.0.2",
+    "express": "^5.3.0",
     "express-rate-limit": "^7.3.1",
     "express-session": "^1.18.0",
-    "helmet": "^8.3.0",
+    "helmet": "^9.0.0",
     "multer": "^2.5.0",
     "uuid": "^14.0.3"
   },
   "engines": {
-    "node": "20.x || 22.x || 23.x || 24.x || 25.x || 26.x"
-  },
-  "allowScripts": {
-    "better-sqlite3@12.11.1": true
+    "node": "22.x || 23.x || 24.x || 25.x || 26.x"
   }
 }

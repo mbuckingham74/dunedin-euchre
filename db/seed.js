@@ -1,6 +1,6 @@
 'use strict';
 
-require('dotenv').config({ path: require('path').join(__dirname, '..', '.env') });
+require('dotenv').config({ path: require('path').join(__dirname, '..', '.env'), quiet: true });
 const { v4: uuidv4 } = require('uuid');
 const db = require('./database');
 

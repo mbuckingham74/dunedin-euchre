@@ -187,7 +187,7 @@ function main() {
     throw new Error('Usage: node scripts/import-participants-csv.js /absolute/path/to/contacts.csv');
   }
 
-  require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
+  require('dotenv').config({ path: path.join(__dirname, '..', '.env'), quiet: true });
 
   const csvPath = path.resolve(csvPathArgument);
   const csvText = fs.readFileSync(csvPath, 'utf8');
