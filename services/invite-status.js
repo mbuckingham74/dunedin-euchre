@@ -76,8 +76,10 @@ async function searchSmtp2goActivity(filters, options = {}) {
   }
 
   const fetchImpl = getFetchImpl(options);
-  const baseUrl = String(
-    options.baseUrl || process.env.SMTP2GO_API_BASE_URL || SMTP2GO_API_BASE_URL
+  // `apiBaseUrl` is the SMTP2GO API base. A site `baseUrl` option must never
+  // override it (callers pass the website URL as `baseUrl` for link building).
+  const apiBaseUrl = String(
+    options.apiBaseUrl || process.env.SMTP2GO_API_BASE_URL || SMTP2GO_API_BASE_URL
   ).replace(/\/+$/, '');
   const requestOptions = {
     method: 'POST',
@@ -92,7 +94,7 @@ async function searchSmtp2goActivity(filters, options = {}) {
     requestOptions.signal = AbortSignal.timeout(timeoutMs);
   }
 
-  const response = await fetchImpl(`${baseUrl}/activity/search`, requestOptions);
+  const response = await fetchImpl(`${apiBaseUrl}/activity/search`, requestOptions);
   let body;
   try {
     body = await response.json();

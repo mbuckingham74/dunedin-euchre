@@ -11,6 +11,7 @@ process.env.DB_PATH = path.join(tempDir, 'test.db');
 process.env.NODE_ENV = 'test';
 
 const db = require('../db/database');
+const { createDeliveryAttempt, markDeliveryAccepted } = require('../services/email-delivery-history');
 const {
   buildReminderSubject,
   getDefaultReminderSchedule,
@@ -142,6 +143,60 @@ test('SQLite reminder worker sends due reminders through the injected SMTP2GO se
     provider_delivery_status: 'accepted',
     delivery_key: 'delivery-key-1'
   });
+});
+
+test('scheduleEventReminder refreshes activity via the SMTP2GO API base, never the site baseUrl', async () => {
+  const event = createEvent('Site BaseUrl Reminder Event', '2999-04-15');
+  const participant = createParticipant('site-baseurl-reminder@example.com');
+  const attempt = createDeliveryAttempt({
+    purpose: 'invitation',
+    eventId: event.id,
+    participantId: participant.id,
+    recipientEmail: participant.email,
+    subject: 'Dunedin Euchre – RSVP for Site BaseUrl Reminder Event'
+  });
+  markDeliveryAccepted(attempt.deliveryKey, {
+    providerMessageId: 'smtp-reminder-baseurl-1',
+    sentAt: '2026-04-22T23:41:49.000Z'
+  });
+
+  const calls = [];
+  const previousApiBase = process.env.SMTP2GO_API_BASE_URL;
+  delete process.env.SMTP2GO_API_BASE_URL;
+  try {
+    const result = await scheduleEventReminder(event, [participant], {
+      scheduledAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+      baseUrl: 'https://dunedin-euchre.com',
+      apiKey: 'test-key',
+      fetchImpl: async url => {
+        calls.push(String(url));
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            data: {
+              events: [{
+                email_id: 'smtp-reminder-baseurl-1',
+                event: 'delivered',
+                date: '2026-04-23T01:00:00.000Z',
+                recipient: participant.email
+              }],
+              continue_token: null
+            }
+          })
+        };
+      }
+    });
+
+    assert.deepEqual(calls, ['https://api.smtp2go.com/v3/activity/search']);
+    assert.equal(result.delivery.refreshFailed, false);
+    assert.equal(result.delivery.statuses[0].group, 'delivered');
+    assert.equal(result.recipients.length, 1);
+    assert.equal(result.recipients[0].id, participant.id);
+  } finally {
+    if (previousApiBase === undefined) delete process.env.SMTP2GO_API_BASE_URL;
+    else process.env.SMTP2GO_API_BASE_URL = previousApiBase;
+  }
 });
 
 function createEvent(title, eventDate) {

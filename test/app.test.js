@@ -63,10 +63,11 @@ require.cache[emailServicePath].exports = emailService;
 const inviteStatusServicePath = require.resolve('../services/invite-status');
 delete require.cache[inviteStatusServicePath];
 const inviteStatusService = require(inviteStatusServicePath);
+const realGetEventInviteDeliveryStatus = inviteStatusService.getEventInviteDeliveryStatus;
 let mockInviteDeliveryStatus;
-inviteStatusService.getEventInviteDeliveryStatus = async (participants, event) => (
+inviteStatusService.getEventInviteDeliveryStatus = async (participants, event, options) => (
   mockInviteDeliveryStatus
-    ? mockInviteDeliveryStatus(participants, event)
+    ? mockInviteDeliveryStatus(participants, event, options)
     : {
       available: true,
       checkedAt: '2999-04-15T12:00:00.000Z',
@@ -96,6 +97,7 @@ const serverModulePath = require.resolve('../server');
 delete require.cache[serverModulePath];
 const { app } = require('../server');
 const db = require('../db/database');
+const { createDeliveryAttempt, markDeliveryAccepted } = require('../services/email-delivery-history');
 const { buildRsvpPath } = require('../services/links');
 const {
   buildLocationMapEmbedUrl,
@@ -2019,6 +2021,85 @@ test('invite delivery page shows awaiting confirmation guidance for pending rows
   assert.doesNotMatch(body, /Send Now/);
 });
 
+test('invite-status page refreshes live activity via the SMTP2GO API base, never the site baseUrl', async () => {
+  const participant = insertParticipant({
+    name: 'Live Activity Person',
+    email: 'live-activity@example.com',
+    rsvp_token: 'live-activity-token'
+  });
+  const event = insertEvent({
+    title: 'Live Activity Event',
+    event_date: '2999-04-15'
+  });
+  const attempt = createDeliveryAttempt({
+    purpose: 'invitation',
+    eventId: event.id,
+    participantId: participant.id,
+    recipientEmail: participant.email,
+    subject: 'Dunedin Euchre – RSVP for Live Activity Event'
+  });
+  markDeliveryAccepted(attempt.deliveryKey, {
+    providerMessageId: 'smtp-live-activity-1',
+    sentAt: '2026-04-22T23:41:49.000Z'
+  });
+
+  // Delegate to the real service implementation (captured before the mock
+  // above was installed) with whatever options the route passes through.
+  mockInviteDeliveryStatus = (participants, evt, options) => (
+    realGetEventInviteDeliveryStatus(participants, evt, options)
+  );
+  const cookie = await signInAsAdmin();
+
+  const activityCalls = [];
+  const previousApiKey = process.env.SMTP2GO_API_KEY;
+  const previousApiBase = process.env.SMTP2GO_API_BASE_URL;
+  const previousFetch = global.fetch;
+  process.env.SMTP2GO_API_KEY = 'test-key';
+  delete process.env.SMTP2GO_API_BASE_URL;
+  global.fetch = async (url, init) => {
+    const target = String(url);
+    if (target.includes('/activity/search')) {
+      activityCalls.push(target);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          data: {
+            events: [{
+              email_id: 'smtp-live-activity-1',
+              event: 'delivered',
+              date: '2026-04-23T01:00:00.000Z',
+              recipient: participant.email
+            }],
+            continue_token: null
+          }
+        })
+      };
+    }
+    return nativeFetch(url, init);
+  };
+
+  try {
+    const response = await request(`${baseUrl}/admin/event/${event.id}/invite-status`, {
+      headers: { cookie }
+    });
+
+    assert.equal(response.status, 200);
+    const body = await response.text();
+    assert.deepEqual(activityCalls, ['https://api.smtp2go.com/v3/activity/search']);
+    assert.match(body, /Live Activity Person/);
+    assert.match(body, /Delivered/);
+    assert.match(body, /1<\/span><span class="count-lbl">Delivered/);
+    assert.doesNotMatch(body, /Live provider activity could not be refreshed/);
+  } finally {
+    global.fetch = previousFetch;
+    if (previousApiKey === undefined) delete process.env.SMTP2GO_API_KEY;
+    else process.env.SMTP2GO_API_KEY = previousApiKey;
+    if (previousApiBase === undefined) delete process.env.SMTP2GO_API_BASE_URL;
+    else process.env.SMTP2GO_API_BASE_URL = previousApiBase;
+  }
+});
+
 test('bulk notify receipt says accepted and distinguishes unknown from failed', async () => {
   insertParticipant({
     name: 'Accepted Person',
@@ -3469,6 +3550,24 @@ test('multer rejects an over-8MB venue upload with a flash redirect and no DB ro
 
   const page = await nativeFetch(`${baseUrl}/admin/locations`, { headers: { cookie } });
   assert.match(await page.text(), /too large/);
+});
+
+test('multer rejection with an invalid CSRF token returns 403 after cleanup, no DB row or file', async () => {
+  const cookie = await signInAsAdmin();
+
+  const form = new FormData();
+  form.set('_csrf', 'invalid-token');
+  form.set('name', 'Forged Bad File Hall');
+  form.set('address', '11 Forged St\nDunedin, FL 34698');
+  form.set('location_image', new Blob(['not an image'], { type: 'text/plain' }), 'forged.txt');
+
+  const response = await postVenueFormData(`${baseUrl}/admin/locations`, form, cookie);
+  const body = await response.text();
+
+  assert.equal(response.status, 403);
+  assert.match(body, /Invalid or missing CSRF token/);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM locations').get().count, 0);
+  assert.deepEqual(listUploadedFiles(), []);
 });
 
 test('unauthenticated multipart venue create writes no file and creates no DB row', async () => {

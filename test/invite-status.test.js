@@ -185,6 +185,93 @@ test('invite status marks participants missing without a stored invitation', asy
   assert.equal(delivery.statuses[0].sentAt, null);
 });
 
+function recordingActivityFetch(calls, events) {
+  return async url => {
+    calls.push(String(url));
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ data: { events, continue_token: null } })
+    };
+  };
+}
+
+function deliveredActivity(participant, messageId) {
+  return [{
+    email_id: messageId,
+    event: 'delivered',
+    date: '2026-04-23T01:00:00.000Z',
+    recipient: participant.email
+  }];
+}
+
+test('invite status activity lookup ignores a site baseUrl and uses the SMTP2GO API base', async () => {
+  const participant = { id: 71, name: 'Site Url', email: 'site-url@example.com' };
+  const event = { id: 21, title: 'Site Url Event' };
+  createInviteRecord(participant, event, 'smtp-site-url-71');
+  const calls = [];
+  const previousApiBase = process.env.SMTP2GO_API_BASE_URL;
+  delete process.env.SMTP2GO_API_BASE_URL;
+
+  try {
+    const delivery = await getEventInviteDeliveryStatus([participant], event, {
+      baseUrl: 'https://dunedin-euchre.com',
+      apiKey: 'test-key',
+      fetchImpl: recordingActivityFetch(calls, deliveredActivity(participant, 'smtp-site-url-71'))
+    });
+
+    assert.deepEqual(calls, ['https://api.smtp2go.com/v3/activity/search']);
+    assert.equal(delivery.refreshFailed, false);
+    assert.equal(delivery.statuses[0].group, 'delivered');
+    assert.equal(delivery.statuses[0].label, 'Delivered');
+  } finally {
+    if (previousApiBase === undefined) delete process.env.SMTP2GO_API_BASE_URL;
+    else process.env.SMTP2GO_API_BASE_URL = previousApiBase;
+  }
+});
+
+test('invite status activity lookup honours apiBaseUrl over a site baseUrl', async () => {
+  const participant = { id: 72, name: 'Api Url', email: 'api-url@example.com' };
+  const event = { id: 22, title: 'Api Url Event' };
+  createInviteRecord(participant, event, 'smtp-api-url-72');
+  const calls = [];
+
+  const delivery = await getEventInviteDeliveryStatus([participant], event, {
+    baseUrl: 'https://dunedin-euchre.com',
+    apiBaseUrl: 'https://api.example.test/v3/',
+    apiKey: 'test-key',
+    fetchImpl: recordingActivityFetch(calls, deliveredActivity(participant, 'smtp-api-url-72'))
+  });
+
+  assert.deepEqual(calls, ['https://api.example.test/v3/activity/search']);
+  assert.equal(delivery.refreshFailed, false);
+  assert.equal(delivery.statuses[0].group, 'delivered');
+});
+
+test('invite status activity lookup honours the SMTP2GO_API_BASE_URL env override', async () => {
+  const participant = { id: 73, name: 'Env Url', email: 'env-url@example.com' };
+  const event = { id: 23, title: 'Env Url Event' };
+  createInviteRecord(participant, event, 'smtp-env-url-73');
+  const calls = [];
+  const previousApiBase = process.env.SMTP2GO_API_BASE_URL;
+  process.env.SMTP2GO_API_BASE_URL = 'https://env-api.example.test/v3';
+
+  try {
+    const delivery = await getEventInviteDeliveryStatus([participant], event, {
+      baseUrl: 'https://dunedin-euchre.com',
+      apiKey: 'test-key',
+      fetchImpl: recordingActivityFetch(calls, deliveredActivity(participant, 'smtp-env-url-73'))
+    });
+
+    assert.deepEqual(calls, ['https://env-api.example.test/v3/activity/search']);
+    assert.equal(delivery.refreshFailed, false);
+    assert.equal(delivery.statuses[0].group, 'delivered');
+  } finally {
+    if (previousApiBase === undefined) delete process.env.SMTP2GO_API_BASE_URL;
+    else process.env.SMTP2GO_API_BASE_URL = previousApiBase;
+  }
+});
+
 test('formatInviteDeliveryLabel formats events and unresolved sends for display', () => {
   assert.equal(formatInviteDeliveryLabel('delivered', true), 'Delivered');
   assert.equal(formatInviteDeliveryLabel('hard-bounced', true), 'Hard Bounced');

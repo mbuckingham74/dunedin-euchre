@@ -65,6 +65,45 @@ test('SMTP2GO adapter maps the existing email payload and validates the send res
   });
 });
 
+test('SMTP2GO adapter ignores a site baseUrl and honours apiBaseUrl', async () => {
+  const message = {
+    from: 'admin@dunedin-euchre.com',
+    to: 'mike@example.com',
+    subject: 'Base URL test',
+    html: '<p>Hi</p>'
+  };
+  const previousApiBase = process.env.SMTP2GO_API_BASE_URL;
+  delete process.env.SMTP2GO_API_BASE_URL;
+
+  try {
+    const siteCalls = [];
+    await sendWithSmtp2go(message, {
+      baseUrl: 'https://dunedin-euchre.com',
+      apiKey: 'api-test-key',
+      fetchImpl: async url => {
+        siteCalls.push(String(url));
+        return successResponse();
+      }
+    });
+    assert.deepEqual(siteCalls, ['https://api.smtp2go.com/v3/email/send']);
+
+    const apiCalls = [];
+    await sendWithSmtp2go(message, {
+      baseUrl: 'https://dunedin-euchre.com',
+      apiBaseUrl: 'https://api.example.test/v3/',
+      apiKey: 'api-test-key',
+      fetchImpl: async url => {
+        apiCalls.push(String(url));
+        return successResponse();
+      }
+    });
+    assert.deepEqual(apiCalls, ['https://api.example.test/v3/email/send']);
+  } finally {
+    if (previousApiBase === undefined) delete process.env.SMTP2GO_API_BASE_URL;
+    else process.env.SMTP2GO_API_BASE_URL = previousApiBase;
+  }
+});
+
 test('SMTP2GO adapter preserves formatted senders and rejects provider-side scheduling', async () => {
   assert.equal(
     formatSmtp2goSender('Dunedin Club <admin@dunedin-euchre.com>'),

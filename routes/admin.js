@@ -584,6 +584,9 @@ function handleLocationUpload(req, res, next) {
     }
 
     cleanupUploadedFiles(req.files);
+    if (!hasValidCsrfToken(req)) {
+      return sendCsrfForbidden(req, res);
+    }
     if (req.session) {
       req.session.flash = error.code === 'LIMIT_FILE_SIZE'
         ? 'That image is too large. Please choose an image under 8 MB.'
@@ -2422,9 +2425,9 @@ router.get('/event/:id/invite-status', requireAdmin, async (req, res, next) => {
   }
 
   try {
-    const delivery = await getEventInviteDeliveryStatus(inviteParticipants, event, {
-      baseUrl: BASE_URL
-    });
+    // No site `baseUrl` here: the SMTP2GO API base is resolved from
+    // `apiBaseUrl` / `SMTP2GO_API_BASE_URL` inside invite-status.
+    const delivery = await getEventInviteDeliveryStatus(inviteParticipants, event);
 
     res.render('admin/invite-status', {
       event,
@@ -2509,9 +2512,7 @@ router.post('/event/:id/schedule-reminder', requireAdmin, async (req, res) => {
   }
 
   try {
-    const result = await scheduleEventReminder(event, participants, {
-      baseUrl: BASE_URL
-    });
+    const result = await scheduleEventReminder(event, participants);
     req.session.flash = `Reminder queued for ${result.recipients.length} invitee${result.recipients.length === 1 ? '' : 's'} on ${formatReminderTimestamp(result.schedule.scheduledAt)}.`;
   } catch (error) {
     console.error('Failed to schedule reminder.', error.message);
