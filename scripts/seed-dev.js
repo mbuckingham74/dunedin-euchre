@@ -273,16 +273,14 @@ db.transaction(() => {
   }
 })();
 
-function seededCount(table, ids) {
-  const placeholders = ids.map(() => '?').join(', ');
-  if (!placeholders) return 0;
-  return db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE id IN (${placeholders})`).get(...ids).n;
+function countByIds(ids, existsStmt) {
+  return ids.reduce((total, id) => total + (existsStmt.get(id) ? 1 : 0), 0);
 }
 
-const locationCount = seededCount('locations', locationRows.map(row => row.id));
-const participantCount = seededCount('participants', [...participantByEmail.values()].map(row => row.id));
+const locationCount = countByIds(locationRows.map(row => row.id), db.prepare('SELECT 1 FROM locations WHERE id = ?'));
+const participantCount = countByIds([...participantByEmail.values()].map(row => row.id), db.prepare('SELECT 1 FROM participants WHERE id = ?'));
 const eventIds = [pastEvent.id, upcomingEvent.id, upcomingNextEvent.id];
-const eventCount = seededCount('events', eventIds);
+const eventCount = countByIds(eventIds, db.prepare('SELECT 1 FROM events WHERE id = ?'));
 const responseCount = db.prepare(`
   SELECT COUNT(*) AS n FROM responses WHERE event_id IN (?, ?, ?)
 `).get(...eventIds).n;
