@@ -122,7 +122,8 @@ test('admin.js wires the data-* replacements', () => {
     '[data-modal-backdrop]',
     '[data-sort-col]',
     '[data-bulk-schedule-select]',
-    '[data-nav-menu-toggle]'
+    '[data-nav-menu-toggle]',
+    'select[data-auto-submit]'
   ]) {
     assert.ok(adminJsSource.includes(expected), `admin.js should reference ${expected}`);
   }
@@ -246,6 +247,55 @@ test('dashboard toggle opens the create form and returns focus to the opener on 
   assert.equal(createForm.style.display, 'none');
   assert.equal(opener.focused, 1);
   assert.equal(opener.attributes['aria-expanded'], 'false');
+});
+
+test('select[data-auto-submit] submits its form on change via requestSubmit with submit fallback', () => {
+  let requestSubmitCalls = 0;
+  let submitCalls = 0;
+  let fallbackCalls = 0;
+
+  const withRequestSubmit = fakeElement();
+  withRequestSubmit.form = {
+    requestSubmit: () => { requestSubmitCalls += 1; },
+    submit: () => { submitCalls += 1; }
+  };
+  const withSubmitOnly = fakeElement();
+  withSubmitOnly.form = {
+    submit: () => { fallbackCalls += 1; }
+  };
+  const withoutForm = fakeElement();
+
+  loadAdmin({
+    bySelector: { 'select[data-auto-submit]': [withRequestSubmit, withSubmitOnly, withoutForm] }
+  });
+
+  withRequestSubmit.handlers.change();
+  assert.equal(requestSubmitCalls, 1);
+  assert.equal(submitCalls, 0);
+
+  withSubmitOnly.handlers.change();
+  assert.equal(fallbackCalls, 1);
+
+  // A select outside any form is a no-op rather than an error.
+  withoutForm.handlers.change();
+});
+
+test('dashboard template uses a single card with an auto-submit month switcher and conditional Recent replies', () => {
+  const dashboard = readView('views/admin/dashboard.ejs');
+  const nav = readView('views/partials/admin-nav.ejs');
+
+  assert.match(dashboard, /class="card admin-card dashboard-single-card"/);
+  assert.doesNotMatch(dashboard, /dashboard-hero-card|dashboard-checklist-card|dashboard-rsvp-card/);
+  assert.match(dashboard, /<label for="dashboard-event-select" class="sr-only">Switch month<\/label>/);
+  assert.match(dashboard, /<select id="dashboard-event-select" name="eventId" class="form-input dashboard-switch-select" data-auto-submit>/);
+  assert.match(dashboard, /<noscript><button type="submit" class="btn-secondary btn-sm">Load<\/button><\/noscript>/);
+  assert.match(dashboard, /formatShortEventDate\(item\.event_date\)/);
+  assert.match(dashboard, /<% if \(recentResponses\.length > 0\) \{ %>/);
+  assert.doesNotMatch(dashboard, /No replies yet/);
+  assert.doesNotMatch(dashboard, /onclick\s*=|onsubmit\s*=|onchange\s*=/i);
+
+  assert.match(nav, /href="\/admin\/roster" class="nav-link<%= \(active === 'roster' \|\| active === 'participants'\) \? ' nav-active' : '' %>">Roster<\/a>/);
+  assert.doesNotMatch(nav, />Players<\/a>/);
 });
 
 test('scheduled create modal opens, ignores inner clicks, closes on backdrop/cancel/Escape', () => {

@@ -8,6 +8,7 @@ const {
   buildRsvpInviteEmail,
   buildRsvpReminderEmail,
   buildRsvpSummaryEmail,
+  formatShortEventDate,
   FROM,
   REMINDER_DEADLINE_NOTICE,
   ROSTER_EMAIL_NOTICE,
@@ -307,4 +308,14 @@ test('email builders apply editable copy tokens and escape custom wording', () =
   for (const email of [magicLink, invite, reminder, summary]) {
     assert.doesNotMatch(email.html, /<today>/);
   }
+});
+
+test('formatShortEventDate formats valid dates and does not roll over impossible dates', () => {
+  assert.equal(formatShortEventDate('2027-01-23'), 'Sat, Jan 23, 2027');
+  assert.equal(formatShortEventDate('2027-12-25'), 'Sat, Dec 25, 2027');
+  assert.equal(formatShortEventDate('2027-02-30'), '2027-02-30');
+  assert.equal(formatShortEventDate(''), '');
+  assert.equal(formatShortEventDate(null), '');
+  assert.equal(formatShortEventDate(undefined), '');
+  assert.equal(formatShortEventDate('not-a-date'), 'not-a-date');
 });
