@@ -10,6 +10,7 @@ const rootDir = path.join(__dirname, '..');
 const viewsDir = path.join(rootDir, 'views');
 const adminJsSource = fs.readFileSync(path.join(rootDir, 'public/js/admin.js'), 'utf8');
 const serverSource = fs.readFileSync(path.join(rootDir, 'server.js'), 'utf8');
+const cssSource = fs.readFileSync(path.join(rootDir, 'public/css/styles.css'), 'utf8');
 
 function listEjsFiles(dir) {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
@@ -157,9 +158,10 @@ function fakeElement({ dataset = {}, style = {} } = {}) {
   return element;
 }
 
-function loadAdmin({ bySelector = {}, byId = {}, querySelectorResult = null, windowExtra = {} } = {}) {
+function loadAdmin({ bySelector = {}, byId = {}, querySelectorResult = null, windowExtra = {}, activeElement = undefined } = {}) {
   const documentListeners = {};
   const documentFake = {
+    activeElement,
     querySelectorAll(selector) {
       return bySelector[selector] || [];
     },
@@ -521,4 +523,178 @@ test('admin nav More menu opens and closes on toggle, outside click, and Escape 
   toggle.handlers.click();
   documentListeners.keydown({ key: 'Tab' });
   assert.equal(menu.hidden, false);
+});
+
+function fakeParticipantMenu({ open = false, inside = [] } = {}) {
+  const summary = fakeElement();
+  const menu = fakeElement();
+  menu.open = open;
+  if (open) menu.attributes.open = '';
+  menu.summary = summary;
+  menu.removeAttribute = name => {
+    delete menu.attributes[name];
+    if (name === 'open') menu.open = false;
+  };
+  menu.hasAttribute = name => Object.prototype.hasOwnProperty.call(menu.attributes, name);
+  menu.contains = node => inside.includes(node);
+  menu.querySelector = selector => (selector === 'summary' ? summary : null);
+  return menu;
+}
+
+test('participant action menus close on an outside click', () => {
+  const insideTarget = fakeElement();
+  const outsideTarget = fakeElement();
+  const menu1 = fakeParticipantMenu({ open: true, inside: [insideTarget] });
+  const menu2 = fakeParticipantMenu({ open: true });
+
+  const { documentListeners } = loadAdmin({
+    bySelector: {
+      '.participant-actions-menu[open]': [menu1, menu2],
+      '.participant-actions-menu': [menu1, menu2]
+    }
+  });
+
+  // A click inside an open menu keeps that menu open.
+  documentListeners.click({ target: insideTarget });
+  assert.equal(menu1.open, true);
+  assert.equal(menu2.open, false);
+
+  // A click outside every open menu closes them all.
+  menu2.open = true;
+  menu2.attributes.open = '';
+  documentListeners.click({ target: outsideTarget });
+  assert.equal(menu1.open, false);
+  assert.equal(menu2.open, false);
+  assert.equal(menu1.hasAttribute('open'), false);
+  assert.equal(menu2.hasAttribute('open'), false);
+});
+
+test('opening a second participant action menu closes the first', () => {
+  const insideSecond = fakeElement();
+  const menu1 = fakeParticipantMenu({ open: true });
+  const menu2 = fakeParticipantMenu({ open: false, inside: [insideSecond] });
+
+  const { documentListeners } = loadAdmin({
+    bySelector: {
+      '.participant-actions-menu[open]': [menu1, menu2],
+      '.participant-actions-menu': [menu1, menu2]
+    }
+  });
+
+  // Native <details> toggle for the second menu closes the first.
+  menu2.open = true;
+  menu2.attributes.open = '';
+  assert.equal(typeof menu2.handlers.toggle, 'function');
+  menu2.handlers.toggle();
+  assert.equal(menu1.open, false);
+  assert.equal(menu2.open, true);
+
+  // The document click path (click on the second summary) does the same.
+  menu1.open = true;
+  menu1.attributes.open = '';
+  documentListeners.click({ target: insideSecond });
+  assert.equal(menu1.open, false);
+  assert.equal(menu2.open, true);
+});
+
+test('Escape closes participant action menus and restores focus to the summary when focus was inside', () => {
+  const focusedButton = fakeElement();
+  const menu = fakeParticipantMenu({ open: true, inside: [focusedButton] });
+
+  const { documentListeners } = loadAdmin({
+    activeElement: focusedButton,
+    bySelector: {
+      '.participant-actions-menu[open]': [menu],
+      '.participant-actions-menu': [menu]
+    }
+  });
+
+  documentListeners.keydown({ key: 'Escape' });
+  assert.equal(menu.open, false);
+  assert.equal(menu.summary.focused, 1);
+});
+
+test('Escape closes participant action menus without moving focus when focus was outside or absent', () => {
+  const outsideFocus = fakeElement();
+  const menu = fakeParticipantMenu({ open: true });
+
+  const outside = loadAdmin({
+    activeElement: outsideFocus,
+    bySelector: {
+      '.participant-actions-menu[open]': [menu],
+      '.participant-actions-menu': [menu]
+    }
+  });
+  outside.documentListeners.keydown({ key: 'Escape' });
+  assert.equal(menu.open, false);
+  assert.equal(menu.summary.focused, 0);
+
+  // Minimal fake VM safety: no activeElement and no menu.contains.
+  const bareMenu = fakeParticipantMenu({ open: true });
+  bareMenu.contains = undefined;
+  const bare = loadAdmin({
+    bySelector: {
+      '.participant-actions-menu[open]': [bareMenu],
+      '.participant-actions-menu': [bareMenu]
+    }
+  });
+  bare.documentListeners.keydown({ key: 'Escape' });
+  assert.equal(bareMenu.open, false);
+  assert.equal(bareMenu.summary.focused, 0);
+});
+
+test('clicking Edit member closes its owning participant action menu', () => {
+  const menu = fakeParticipantMenu({ open: true });
+  const editButton = fakeElement();
+  editButton.closest = selector => (selector === '.participant-actions-menu' ? menu : null);
+
+  const orphanButton = fakeElement();
+  orphanButton.closest = () => null;
+
+  loadAdmin({
+    bySelector: {
+      '.edit-participant-btn': [editButton, orphanButton],
+      '.participant-actions-menu': [menu],
+      '.participant-actions-menu[open]': [menu]
+    }
+  });
+
+  editButton.handlers.click();
+  assert.equal(menu.open, false);
+  assert.equal(menu.hasAttribute('open'), false);
+
+  // A button outside any menu is a no-op rather than an error.
+  orphanButton.handlers.click();
+});
+
+test('participants template gives row menus unique names and hooks up label associations', () => {
+  const participants = readView('views/admin/participants.ejs');
+
+  assert.equal((participants.match(/aria-label="More actions for <%= p\.name %>"/g) || []).length, 2);
+  assert.ok(participants.includes('aria-label="Edit RSVP for <%= p.name %> for <%= selectedEvent.event_date %>"'));
+  assert.ok(participants.includes('>Edit RSVP for <%= selectedEvent.event_date %></button>'));
+  assert.ok(participants.includes('for="participants-event-select"'));
+  assert.ok(participants.includes('id="participants-event-select"'));
+  assert.ok(participants.includes('for="add-participant-email"'));
+  assert.ok(participants.includes('id="add-participant-email"'));
+  assert.ok(participants.includes('for="edit-email"'));
+  assert.ok(participants.includes('for="response-status"'));
+  assert.ok(participants.includes('for="response-comment"'));
+  assert.ok(participants.includes('btn-secondary btn-sm participant-event-load'));
+  assert.ok(participants.includes('class="participant-event-url"'));
+});
+
+test('participants table CSS wraps button rows, rebalances columns, and keeps the email field usable', () => {
+  assert.match(cssSource, /\.participant-rsvp-links \{\n[^}]*flex-wrap: wrap;\n[^}]*min-width: 0;/);
+  assert.match(cssSource, /\.participant-actions \{\n[^}]*flex-wrap: wrap;[\s\S]*?min-width: 0;/);
+  assert.match(cssSource, /\.participant-player-column \{ width: 28%; \}/);
+  assert.match(cssSource, /\.participant-response-column \{ width: 22%; \}/);
+  assert.match(cssSource, /\.participant-link-column \{ width: 21%; \}/);
+  assert.match(cssSource, /\.participant-actions-column \{ width: 29%; \}/);
+  assert.equal((cssSource.match(/\.participants-table-wrap \{ overflow: visible; \}/g) || []).length, 1);
+  assert.doesNotMatch(cssSource, /max-width: 1180px\) and \(min-width: 901px\)/);
+  assert.match(cssSource, /#add-member \.participants-add-email \{\n\s*flex: 1 1 240px;\n\s*min-width: 220px;/);
+  assert.match(cssSource, /\.participant-actions-toggle::after \{/);
+  assert.match(cssSource, /\.participant-actions-menu\[open\] > \.participant-actions-toggle::after \{/);
+  assert.match(cssSource, /\.participant-actions-toggle:focus-visible \{\n\s*outline: 3px solid var\(--blue\);/);
 });

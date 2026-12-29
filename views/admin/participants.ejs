@@ -11,15 +11,13 @@
 <%- include('../partials/admin-nav', { active: 'participants' }) %>
 
 <main class="admin-main">
-  <div class="admin-content">
+  <div class="admin-content admin-content-wide">
 
     <% if (flash) { %>
       <% const flashMessage = typeof flash === 'string' ? flash : flash.message; %>
       <% const flashTone = flash && flash.type === 'error' ? ' flash-msg-error' : ''; %>
       <div class="flash-msg<%= flashTone %>"><%= flashMessage %></div>
     <% } %>
-
-    <img src="/images/dunedin-logo-transparent.png" alt="Dunedin Euchre" class="dashboard-logo">
 
     <div class="card admin-card" style="margin-bottom:1.5rem;">
       <div class="card-header">
@@ -30,18 +28,16 @@
         <div class="participant-event-banner">
           <strong>Viewing RSVPs & links for:</strong>
           <%= getEventTitle(selectedEvent) %> · <%= formatEventDate(selectedEvent.event_date) %>
-          <div style="margin-top:0.35rem;">
-            RSVP edits below apply to <strong>this event only</strong>. Member edits, remove/reactivate, and permanent delete apply to <strong>all events (shared directory)</strong>.
-          </div>
+          <span class="participant-event-scope">RSVP edits: <strong>This event only</strong> · Member edits: <strong>All events (shared directory)</strong>.</span>
         </div>
       <% } %>
 
       <% if (allEvents.length > 0) { %>
-        <form method="GET" action="/admin/participants" class="inline-form">
-          <div class="form-row">
-            <div class="form-group">
-              <label class="form-label">Generate links for</label>
-              <select name="eventId" class="form-input">
+        <form method="GET" action="/admin/participants" class="participant-event-form">
+          <div class="participant-event-toolbar">
+            <div class="form-group participant-event-select">
+              <label for="participants-event-select" class="form-label">Generate links for</label>
+              <select id="participants-event-select" name="eventId" class="form-input">
                 <% allEvents.forEach(function(item) { %>
                   <option value="<%= item.id %>" <%= selectedEvent && selectedEvent.id === item.id ? 'selected' : '' %>>
                     <%= item.event_date %> · <%= getEventTitle(item) %>
@@ -49,26 +45,21 @@
                 <% }); %>
               </select>
             </div>
-            <button type="submit" class="btn-secondary" style="align-self:flex-end;">Load</button>
-          </div>
-        </form>
-
-        <% if (selectedEvent) { %>
-          <p style="margin-top:0.85rem;color:var(--gray-700);">
-            Links below point to <strong><%= getEventTitle(selectedEvent) %></strong>.
-            <% if (isEventPublished(selectedEvent)) { %>
-              Event page:
-              <a href="<%= buildPublicEventPath(selectedEvent) %>" target="_blank" rel="noopener noreferrer"><%= baseUrl + buildPublicEventPath(selectedEvent) %></a>
+            <button type="submit" class="btn-secondary btn-sm participant-event-load">Load</button>
+            <% if (selectedEvent) { %>
+              <div class="participant-event-links">
+                <a href="/admin/dashboard?eventId=<%= selectedEvent.id %>" class="btn-secondary btn-sm">Back to Dashboard</a>
+                <a href="<%= buildEventEditPath(selectedEvent.id) %>" class="btn-secondary btn-sm">Back to event</a>
+                <% if (isEventPublished(selectedEvent)) { %>
+                  <a href="<%= buildPublicEventPath(selectedEvent) %>" target="_blank" rel="noopener noreferrer" class="btn-secondary btn-sm" title="<%= baseUrl + buildPublicEventPath(selectedEvent) %>">Event page</a>
+                <% } %>
+              </div>
             <% } %>
-          </p>
-          <div class="admin-actions" style="margin-top:0.85rem;">
-            <a href="/admin/dashboard?eventId=<%= selectedEvent.id %>" class="btn-secondary">Back to Dashboard</a>
-            <a href="<%= buildEventEditPath(selectedEvent.id) %>" class="btn-secondary">Back to event</a>
           </div>
-          <p class="admin-card-note" style="margin-top:0.75rem;">
-            Manual RSVP editing is enabled for this event, so you can update responses for anyone who calls or needs help. Those RSVP edits apply to this event only; adding or editing a member below applies to all events (shared directory).
-          </p>
-        <% } %>
+          <% if (selectedEvent && isEventPublished(selectedEvent)) { %>
+            <p class="participant-event-url">Event page: <a href="<%= buildPublicEventPath(selectedEvent) %>" target="_blank" rel="noopener noreferrer"><%= baseUrl + buildPublicEventPath(selectedEvent) %></a></p>
+          <% } %>
+        </form>
       <% } else { %>
         <p style="color:var(--gray-500);">Create an event before generating RSVP links.</p>
       <% } %>
@@ -78,19 +69,19 @@
       <div class="card-header">
         <div class="admin-card-header-text">
           <h2 class="card-title">Add Participant</h2>
-          <p class="admin-card-copy">All events (shared directory): adding a person adds them for all future events<% if (selectedEvent) { %>, not just <%= getEventTitle(selectedEvent) %> · <%= formatEventDate(selectedEvent.event_date) %><% } %>. This affects all future events.</p>
+          <p class="admin-card-copy">All events (shared directory): adding a person adds them for all future events<% if (selectedEvent) { %>, not just <%= getEventTitle(selectedEvent) %> · <%= formatEventDate(selectedEvent.event_date) %><% } %>.</p>
         </div>
       </div>
-      <form method="POST" action="/admin/participants" class="inline-form">
+      <form method="POST" action="/admin/participants" class="inline-form participants-add-form">
         <input type="hidden" name="_csrf" value="<%= _csrf %>">
         <input type="hidden" name="selected_event_id" value="<%= selectedEvent ? selectedEvent.id : '' %>">
         <input type="hidden" name="event_id" value="<%= selectedEvent ? selectedEvent.id : '' %>">
-        <div class="form-row">
-          <div class="form-group">
-            <label class="form-label">Email</label>
-            <input type="email" name="email" class="form-input" required placeholder="email@example.com">
+        <div class="form-row participants-add-row">
+          <div class="form-group participants-add-email">
+            <label for="add-participant-email" class="form-label">Email</label>
+            <input type="email" id="add-participant-email" name="email" class="form-input" required placeholder="email@example.com">
           </div>
-          <div class="form-group party-member-group">
+          <div class="form-group party-member-group participants-add-party">
             <label class="form-label">Who is on this invite?</label>
             <div id="add-party-member-list" class="party-member-list" data-party-member-list></div>
             <div class="party-member-actions">
@@ -112,7 +103,7 @@
             </div>
             <p class="form-help">Use one box per person sharing this email address.</p>
           </div>
-          <button type="submit" class="btn-primary" style="align-self:flex-end;">Add</button>
+          <button type="submit" class="btn-primary participants-add-submit">Add</button>
         </div>
       </form>
     </div>
@@ -124,33 +115,25 @@
           (<%= activeAudience.addressCount %> active addresses · <%= formatPeopleLabel(activeAudience.peopleCount) %>)
         </span>
       </h2>
-      <p class="admin-card-note" style="margin-bottom:0.5rem;">
+      <p class="admin-card-note" style="margin-bottom:1rem;">
         <strong>This event only:</strong> Edit RSVP changes only the selected event above<% if (selectedEvent) { %> (<%= getEventTitle(selectedEvent) %> · <%= formatEventDate(selectedEvent.event_date) %>)<% } %>.
         <strong>All events (shared directory):</strong> Edit member, Remove/Deactivate, Reactivate, and Delete permanently affect every future event.
-      </p>
-      <p class="admin-card-note" style="margin-bottom:1rem;">
         Remove stops future invitations and keeps RSVP history. Delete permanently erases the shared invite and its RSVP history for all events.
       </p>
-      <div class="admin-table-wrap">
+      <div class="participants-table-wrap">
         <table class="admin-table participants-table">
           <colgroup>
-            <col class="participant-name-column">
-            <col class="participant-email-column">
-            <col class="participant-invitees-column">
-            <col class="participant-link-column">
+            <col class="participant-player-column">
             <col class="participant-response-column">
-            <col class="participant-status-column">
+            <col class="participant-link-column">
             <col class="participant-actions-column">
           </colgroup>
           <thead>
             <tr>
-              <th>Name</th>
-              <th>Email</th>
-              <th>People on this address</th>
+              <th>Player / Household</th>
+              <th>RSVP (this event)</th>
               <th>RSVP Link</th>
-              <th>Current RSVP (this event only)</th>
-              <th>Status</th>
-              <th>Actions — check scope</th>
+              <th>Actions</th>
             </tr>
           </thead>
           <tbody>
@@ -159,32 +142,24 @@
               <% if (!p.active) rowClasses.push('row-inactive'); %>
               <% if (p.active && p.currentResponse && p.currentResponse.status) rowClasses.push('row-' + p.currentResponse.status); %>
               <tr id="participant-<%= p.id %>" class="<%= rowClasses.join(' ') %>">
-                <td data-label="Name" id="name-cell-<%= p.id %>"><%= p.name %></td>
-                <td data-label="Email" id="email-cell-<%= p.id %>"><%= p.email %></td>
-                <td data-label="People on this address">
-                  <div><%= p.partyMembers.join(', ') %></div>
-                  <div style="font-size:0.8rem;color:var(--gray-500);margin-top:0.2rem;">
-                    <%= formatPeopleLabel(p.partyMembers.length) %> on this address
+                <td data-label="Player / Household" class="participant-player-cell">
+                  <div class="participant-player-line">
+                    <strong id="name-cell-<%= p.id %>"><%= p.name %></strong>
+                    <% if (p.partyMembers.length > 1) { %>
+                      <span class="participant-people-badge"><%= formatPeopleLabel(p.partyMembers.length) %></span>
+                    <% } %>
+                    <% if (!p.active) { %>
+                      <span class="status-pill pill-no participant-removed-pill">Removed</span>
+                    <% } %>
                   </div>
-                </td>
-                <td data-label="RSVP Link">
-                  <% const link = selectedEvent ? baseUrl + buildRsvpPath(p, selectedEvent) : null; %>
-                  <% if (p.active && link) { %>
-                    <a href="<%= link %>" target="_blank" rel="noopener noreferrer" class="rsvp-link-preview">Open RSVP</a>
-                    <button class="btn-copy btn-sm" data-copy="<%= link %>" title="Copy link">Copy</button>
-                    <a
-                      href="/admin/event/<%= selectedEvent.id %>/preview?participantId=<%= p.id %>"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      class="btn-sm btn-secondary"
-                    >Preview RSVP</a>
-                  <% } else if (p.active) { %>
-                    <span style="color:var(--gray-400);">Create an event to generate a link.</span>
-                  <% } else { %>
-                    <span style="color:var(--gray-400);">—</span>
+                  <div class="participant-email-line">
+                    <span id="email-cell-<%= p.id %>" class="participant-email"><%= p.email %></span><% if (p.partyMembers.length === 1) { %><span class="participant-household-count"> · <%= formatPeopleLabel(p.partyMembers.length) %> on this address</span><% } %>
+                  </div>
+                  <% if (p.partyMembers.length > 1) { %>
+                    <div class="participant-members-line">Members: <%= p.partyMembers.join(', ') %> · <%= formatPeopleLabel(p.partyMembers.length) %> on this address</div>
                   <% } %>
                 </td>
-                <td data-label="Current RSVP">
+                <td data-label="RSVP (this event)" class="participant-response-cell">
                   <% if (p.active && selectedEvent) { %>
                     <div class="participant-response-summary">
                       <span class="status-pill <%= getParticipantResponseTone(p.currentResponse) %>"><%= getParticipantResponseLabel(p.currentResponse) %></span>
@@ -204,21 +179,36 @@
                     <span style="color:var(--gray-400);">—</span>
                   <% } %>
                 </td>
-                <td data-label="Status">
-                  <% if (p.active) { %>
-                    <span class="status-pill pill-yes">Active</span>
+                <td data-label="RSVP Link" class="participant-link-cell">
+                  <% const link = selectedEvent ? baseUrl + buildRsvpPath(p, selectedEvent) : null; %>
+                  <% if (p.active && link) { %>
+                    <div class="participant-rsvp-links">
+                      <a href="<%= link %>" target="_blank" rel="noopener noreferrer" class="btn-sm btn-secondary" aria-label="Open RSVP for <%= p.name %>" title="Open RSVP">Open</a>
+                      <button type="button" class="btn-copy btn-sm" data-copy="<%= link %>" title="Copy link">Copy</button>
+                      <a
+                        href="/admin/event/<%= selectedEvent.id %>/preview?participantId=<%= p.id %>"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="btn-sm btn-secondary"
+                        title="Preview RSVP"
+                        aria-label="Preview RSVP for <%= p.name %>"
+                      >Preview</a>
+                    </div>
+                  <% } else if (p.active) { %>
+                    <span style="color:var(--gray-400);">Create an event to generate a link.</span>
                   <% } else { %>
-                    <span class="status-pill pill-no">Removed</span>
+                    <span style="color:var(--gray-400);">—</span>
                   <% } %>
                 </td>
                 <td data-label="Actions" class="actions-cell">
                   <div class="participant-actions">
                   <% if (p.active) { %>
                     <% if (selectedEvent) { %>
-                      <span class="participant-action-scope">This event only</span>
                       <button
                         type="button"
-                        class="btn-sm btn-secondary edit-response-btn"
+                        class="btn-sm btn-secondary edit-response-btn participant-edit-rsvp-btn"
+                        aria-label="Edit RSVP for <%= p.name %> for <%= selectedEvent.event_date %>"
+                        title="This event only"
                         data-id="<%= p.id %>"
                         data-name="<%= p.name %>"
                         data-event-title="<%= getEventTitle(selectedEvent) %>"
@@ -229,45 +219,55 @@
                         data-attendee-names="<%= encodeURIComponent(JSON.stringify(p.currentResponse ? p.currentResponse.attendeeNames : [])) %>"
                       >Edit RSVP for <%= selectedEvent.event_date %></button>
                     <% } %>
-                    <span class="participant-action-scope">All events (shared directory)</span>
-                    <button
-                      type="button"
-                      class="btn-sm btn-secondary edit-participant-btn"
-                      data-id="<%= p.id %>"
-                      data-email="<%= p.email %>"
-                      data-party-members="<%= encodeURIComponent(JSON.stringify(p.partyMembers)) %>"
-                      data-selected-event-id="<%= selectedEvent ? selectedEvent.id : '' %>"
-                    >Edit member (all events)</button>
-                    <form method="POST" action="/admin/participants/<%= p.id %>/delete" style="display:inline;"
-                          data-confirm="Remove (deactivate) <%= p.name %> for all events? They will stop receiving future invitations for every event. RSVP history will be kept.">
-                      <input type="hidden" name="_csrf" value="<%= _csrf %>">
-                      <input type="hidden" name="selected_event_id" value="<%= selectedEvent ? selectedEvent.id : '' %>">
-                      <input type="hidden" name="event_id" value="<%= selectedEvent ? selectedEvent.id : '' %>">
-                      <button type="submit" class="btn-sm btn-danger">Remove (all events)</button>
-                    </form>
-                    <form method="POST" action="/admin/participants/<%= p.id %>/permanent-delete" style="display:inline;"
-                          data-confirm="Permanently delete <%= p.name %> (<%= p.email %>) for all events? This deletes everyone on this shared invite, all of their RSVP history for all events, and scheduled reminders. This cannot be undone.">
-                      <input type="hidden" name="_csrf" value="<%= _csrf %>">
-                      <input type="hidden" name="selected_event_id" value="<%= selectedEvent ? selectedEvent.id : '' %>">
-                      <input type="hidden" name="event_id" value="<%= selectedEvent ? selectedEvent.id : '' %>">
-                      <button type="submit" class="btn-sm btn-danger">Delete permanently (all events)</button>
-                    </form>
+                    <details class="participant-actions-menu">
+                      <summary class="btn-sm btn-secondary participant-actions-toggle" aria-label="More actions for <%= p.name %>">More</summary>
+                      <div class="participant-actions-popover">
+                        <span class="participant-action-scope">All events (shared directory)</span>
+                        <button
+                          type="button"
+                          class="btn-sm btn-secondary edit-participant-btn"
+                          data-id="<%= p.id %>"
+                          data-email="<%= p.email %>"
+                          data-party-members="<%= encodeURIComponent(JSON.stringify(p.partyMembers)) %>"
+                          data-selected-event-id="<%= selectedEvent ? selectedEvent.id : '' %>"
+                        >Edit member (all events)</button>
+                        <form method="POST" action="/admin/participants/<%= p.id %>/delete"
+                              data-confirm="Remove (deactivate) <%= p.name %> for all events? They will stop receiving future invitations for every event. RSVP history will be kept.">
+                          <input type="hidden" name="_csrf" value="<%= _csrf %>">
+                          <input type="hidden" name="selected_event_id" value="<%= selectedEvent ? selectedEvent.id : '' %>">
+                          <input type="hidden" name="event_id" value="<%= selectedEvent ? selectedEvent.id : '' %>">
+                          <button type="submit" class="btn-sm btn-danger">Remove (all events)</button>
+                        </form>
+                        <form method="POST" action="/admin/participants/<%= p.id %>/permanent-delete"
+                              data-confirm="Permanently delete <%= p.name %> (<%= p.email %>) for all events? This deletes everyone on this shared invite, all of their RSVP history for all events, and scheduled reminders. This cannot be undone.">
+                          <input type="hidden" name="_csrf" value="<%= _csrf %>">
+                          <input type="hidden" name="selected_event_id" value="<%= selectedEvent ? selectedEvent.id : '' %>">
+                          <input type="hidden" name="event_id" value="<%= selectedEvent ? selectedEvent.id : '' %>">
+                          <button type="submit" class="btn-sm btn-danger">Delete permanently (all events)</button>
+                        </form>
+                      </div>
+                    </details>
                   <% } else { %>
-                    <span class="participant-action-scope">All events (shared directory)</span>
-                    <form method="POST" action="/admin/participants/<%= p.id %>/reactivate" style="display:inline;"
-                          data-confirm="Reactivate <%= p.name %> for all events? They will start receiving future invitations again.">
-                      <input type="hidden" name="_csrf" value="<%= _csrf %>">
-                      <input type="hidden" name="selected_event_id" value="<%= selectedEvent ? selectedEvent.id : '' %>">
-                      <input type="hidden" name="event_id" value="<%= selectedEvent ? selectedEvent.id : '' %>">
-                      <button type="submit" class="btn-sm btn-secondary">Reactivate (all events)</button>
-                    </form>
-                    <form method="POST" action="/admin/participants/<%= p.id %>/permanent-delete" style="display:inline;"
-                          data-confirm="Permanently delete <%= p.name %> (<%= p.email %>) for all events? This deletes everyone on this shared invite, all of their RSVP history for all events, and scheduled reminders. This cannot be undone.">
-                      <input type="hidden" name="_csrf" value="<%= _csrf %>">
-                      <input type="hidden" name="selected_event_id" value="<%= selectedEvent ? selectedEvent.id : '' %>">
-                      <input type="hidden" name="event_id" value="<%= selectedEvent ? selectedEvent.id : '' %>">
-                      <button type="submit" class="btn-sm btn-danger">Delete permanently (all events)</button>
-                    </form>
+                    <details class="participant-actions-menu">
+                      <summary class="btn-sm btn-secondary participant-actions-toggle" aria-label="More actions for <%= p.name %>">More</summary>
+                      <div class="participant-actions-popover">
+                        <span class="participant-action-scope">All events (shared directory)</span>
+                        <form method="POST" action="/admin/participants/<%= p.id %>/reactivate"
+                              data-confirm="Reactivate <%= p.name %> for all events? They will start receiving future invitations again.">
+                          <input type="hidden" name="_csrf" value="<%= _csrf %>">
+                          <input type="hidden" name="selected_event_id" value="<%= selectedEvent ? selectedEvent.id : '' %>">
+                          <input type="hidden" name="event_id" value="<%= selectedEvent ? selectedEvent.id : '' %>">
+                          <button type="submit" class="btn-sm btn-secondary">Reactivate (all events)</button>
+                        </form>
+                        <form method="POST" action="/admin/participants/<%= p.id %>/permanent-delete"
+                              data-confirm="Permanently delete <%= p.name %> (<%= p.email %>) for all events? This deletes everyone on this shared invite, all of their RSVP history for all events, and scheduled reminders. This cannot be undone.">
+                          <input type="hidden" name="_csrf" value="<%= _csrf %>">
+                          <input type="hidden" name="selected_event_id" value="<%= selectedEvent ? selectedEvent.id : '' %>">
+                          <input type="hidden" name="event_id" value="<%= selectedEvent ? selectedEvent.id : '' %>">
+                          <button type="submit" class="btn-sm btn-danger">Delete permanently (all events)</button>
+                        </form>
+                      </div>
+                    </details>
                   <% } %>
                   </div>
                 </td>
@@ -292,7 +292,7 @@
       <input type="hidden" id="edit-selected-event-id" name="selected_event_id" value="<%= selectedEvent ? selectedEvent.id : '' %>">
       <input type="hidden" id="edit-event-id" name="event_id" value="<%= selectedEvent ? selectedEvent.id : '' %>">
       <div class="form-group">
-        <label class="form-label">Email</label>
+        <label for="edit-email" class="form-label">Email</label>
         <input type="email" id="edit-email" name="email" class="form-input" required>
       </div>
       <div class="form-group party-member-group" style="margin-top:0.75rem;">
@@ -336,7 +336,7 @@
       <input type="hidden" name="selected_event_id" value="<%= selectedEvent ? selectedEvent.id : '' %>">
       <input type="hidden" name="event_id" value="<%= selectedEvent ? selectedEvent.id : '' %>">
       <div class="form-group">
-        <label class="form-label">Response</label>
+        <label for="response-status" class="form-label">Response</label>
         <select id="response-status" name="status" class="form-input">
           <option value="">No response</option>
           <option value="yes">Yes</option>
@@ -350,7 +350,7 @@
         <p class="form-help">Select each person on this address who should count as attending.</p>
       </div>
       <div class="form-group" style="margin-top:0.85rem;">
-        <label class="form-label">Comment</label>
+        <label for="response-comment" class="form-label">Comment</label>
         <textarea
           id="response-comment"
           name="comment"
