@@ -154,6 +154,57 @@ document.querySelectorAll('button[data-confirm], input[data-confirm]').forEach(c
   });
 });
 
+// Admin "More" dropdown menu in the top navigation.
+function getNavMenuForToggle(toggle) {
+  if (!toggle || typeof toggle.getAttribute !== 'function') return null;
+  const menuId = toggle.getAttribute('aria-controls');
+  return menuId ? document.getElementById(menuId) : null;
+}
+
+function setNavMenuOpen(toggle, menu, isOpen) {
+  if (!menu) return;
+  menu.hidden = !isOpen;
+  if (toggle && typeof toggle.setAttribute === 'function') {
+    toggle.setAttribute('aria-expanded', String(isOpen));
+  }
+}
+
+document.querySelectorAll('[data-nav-menu-toggle]').forEach(toggle => {
+  toggle.addEventListener('click', () => {
+    const menu = getNavMenuForToggle(toggle);
+    if (!menu) return;
+    setNavMenuOpen(toggle, menu, Boolean(menu.hidden));
+  });
+});
+
+if (typeof document.addEventListener === 'function') {
+  document.addEventListener('click', event => {
+    const target = event && event.target;
+    if (!target) return;
+
+    document.querySelectorAll('[data-nav-menu-toggle]').forEach(toggle => {
+      const menu = getNavMenuForToggle(toggle);
+      if (!menu || menu.hidden) return;
+
+      const wrapper = typeof toggle.closest === 'function'
+        ? toggle.closest('.admin-nav-more')
+        : null;
+      let insideWrapper = false;
+      if (wrapper && typeof wrapper.contains === 'function') {
+        insideWrapper = wrapper.contains(target);
+      } else if (menu && typeof menu.contains === 'function') {
+        insideWrapper = menu.contains(target) || target === toggle;
+      } else {
+        insideWrapper = target === toggle;
+      }
+
+      if (!insideWrapper) {
+        setNavMenuOpen(toggle, menu, false);
+      }
+    });
+  });
+}
+
 // Dashboard "+ New Event" / Cancel toggle for the create-event form.
 const dashboardFormToggleOpeners = {};
 
@@ -273,20 +324,29 @@ document.querySelectorAll('[data-scheduled-create-modal]').forEach(modal => {
 
 if (typeof document.addEventListener === 'function') {
   document.addEventListener('keydown', event => {
-    if (event.key !== 'Escape') return;
+    if (!event || event.key !== 'Escape') return;
 
     const openModal = Array.from(document.querySelectorAll('.scheduled-create-modal'))
       .find(modal => modal.style.display !== 'none');
 
-    if (!openModal) return;
-
-    openModal.style.display = 'none';
-    syncScheduledCreateBodyState();
-    clearCreateDateParam();
-    if (scheduledCreateOpener && typeof scheduledCreateOpener.focus === 'function') {
-      scheduledCreateOpener.focus();
+    if (openModal) {
+      openModal.style.display = 'none';
+      syncScheduledCreateBodyState();
+      clearCreateDateParam();
+      if (scheduledCreateOpener && typeof scheduledCreateOpener.focus === 'function') {
+        scheduledCreateOpener.focus();
+      }
+      scheduledCreateOpener = null;
     }
-    scheduledCreateOpener = null;
+
+    document.querySelectorAll('[data-nav-menu-toggle]').forEach(toggle => {
+      const menu = getNavMenuForToggle(toggle);
+      if (!menu || menu.hidden) return;
+      setNavMenuOpen(toggle, menu, false);
+      if (typeof toggle.focus === 'function') {
+        toggle.focus();
+      }
+    });
   });
 }
 

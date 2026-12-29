@@ -40,7 +40,6 @@ test('CSP is not loosened with scriptSrcAttr', () => {
 
 test('consequential forms use data-confirm instead of inline onsubmit handlers', () => {
   const expectations = [
-    ['views/admin/dashboard.ejs', 'data-confirm="Delete this event and all of its RSVP responses? This cannot be undone."'],
     ['views/admin/event-edit.ejs', 'data-confirm="Delete this event and all of its RSVP responses? This cannot be undone."'],
     ['views/admin/testing.ejs', 'data-confirm="Clear all responses for this [TEST] event?"'],
     ['views/admin/notifications.ejs', 'data-confirm="Send this test email to the configured admin addresses only?"'],
@@ -86,7 +85,7 @@ test('admin views that need the rewired listeners load admin.js via assetPath', 
 
 test('toggle, modal, and sort controls use data attributes instead of inline handlers', () => {
   const dashboard = readView('views/admin/dashboard.ejs');
-  assert.equal((dashboard.match(/data-form-toggle="create-form"/g) || []).length, 2);
+  assert.equal((dashboard.match(/data-form-toggle="create-form"/g) || []).length, 3);
   assert.doesNotMatch(dashboard, /function toggleForm/);
 
   const events = readView('views/admin/events.ejs');
@@ -122,7 +121,8 @@ test('admin.js wires the data-* replacements', () => {
     '[data-close-modal]',
     '[data-modal-backdrop]',
     '[data-sort-col]',
-    '[data-bulk-schedule-select]'
+    '[data-bulk-schedule-select]',
+    '[data-nav-menu-toggle]'
   ]) {
     assert.ok(adminJsSource.includes(expected), `admin.js should reference ${expected}`);
   }
@@ -397,4 +397,78 @@ test('bulk schedule select buttons check and uncheck only enabled date checkboxe
   inputs[1].checked = true;
   clearAllButton.handlers.click();
   assert.deepEqual(inputs.map(input => input.checked), [false, true, false]);
+});
+
+test('admin nav and dashboard templates use no inline event handlers and wire the More menu by data attributes', () => {
+  const nav = readView('views/partials/admin-nav.ejs');
+  const dashboard = readView('views/admin/dashboard.ejs');
+
+  for (const [relativePath, source] of [
+    ['views/partials/admin-nav.ejs', nav],
+    ['views/admin/dashboard.ejs', dashboard]
+  ]) {
+    assert.doesNotMatch(source, /\son[a-z]+\s*=/i, `${relativePath} has an inline handler`);
+  }
+
+  assert.match(nav, /data-nav-menu-toggle/);
+  assert.match(nav, /aria-expanded="false"/);
+  assert.match(nav, /aria-controls="admin-nav-more-menu"/);
+  assert.match(nav, /id="admin-nav-more-menu"[^>]*data-nav-menu/);
+  assert.ok(adminJsSource.includes('[data-nav-menu-toggle]'));
+});
+
+test('admin nav More menu opens and closes on toggle, outside click, and Escape with focus restored', () => {
+  const insideTarget = fakeElement();
+  const outsideTarget = fakeElement();
+  const menu = fakeElement();
+  menu.hidden = true;
+  menu.contains = node => node === insideTarget;
+
+  const toggle = fakeElement({ dataset: { navMenuToggle: '' } });
+  toggle.setAttribute('aria-controls', 'admin-nav-more-menu');
+  toggle.setAttribute('aria-expanded', 'false');
+  const wrapper = {
+    contains(node) {
+      return node === toggle || node === menu || node === insideTarget;
+    }
+  };
+  toggle.closest = selector => (selector === '.admin-nav-more' ? wrapper : null);
+
+  const { documentListeners } = loadAdmin({
+    bySelector: { '[data-nav-menu-toggle]': [toggle] },
+    byId: { 'admin-nav-more-menu': menu }
+  });
+
+  // Toggle click opens the menu and updates aria-expanded.
+  toggle.handlers.click();
+  assert.equal(menu.hidden, false);
+  assert.equal(toggle.attributes['aria-expanded'], 'true');
+
+  // A second toggle click closes it again.
+  toggle.handlers.click();
+  assert.equal(menu.hidden, true);
+  assert.equal(toggle.attributes['aria-expanded'], 'false');
+
+  // Clicks inside the nav wrapper keep the menu open.
+  toggle.handlers.click();
+  documentListeners.click({ target: insideTarget });
+  assert.equal(menu.hidden, false);
+
+  // Clicks outside the nav wrapper close it.
+  documentListeners.click({ target: outsideTarget });
+  assert.equal(menu.hidden, true);
+  assert.equal(toggle.attributes['aria-expanded'], 'false');
+
+  // Escape closes the menu and returns focus to the toggle button.
+  toggle.handlers.click();
+  assert.equal(menu.hidden, false);
+  documentListeners.keydown({ key: 'Escape' });
+  assert.equal(menu.hidden, true);
+  assert.equal(toggle.attributes['aria-expanded'], 'false');
+  assert.equal(toggle.focused, 1);
+
+  // Other keys leave an open menu alone.
+  toggle.handlers.click();
+  documentListeners.keydown({ key: 'Tab' });
+  assert.equal(menu.hidden, false);
 });

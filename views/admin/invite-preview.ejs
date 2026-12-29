@@ -31,7 +31,7 @@
         <strong>Previewing now:</strong> <%= getEventTitle(event) %> on <%= formatEventDate(event.event_date) %> at <%= formatTime(event.start_time) %>.
       </div>
 
-      <div class="dashboard-note" style="margin-bottom:1rem;">
+      <div id="reminder" class="dashboard-note admin-anchor-section" style="margin-bottom:1rem;">
         <span class="notes-label">Reminder email</span>
         <p class="notes-text">
           <strong><%= getReminderStatusLabel(reminderSummary) %></strong><br>

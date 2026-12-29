@@ -138,9 +138,11 @@ test('people summary sentence names people, active list, addresses, and replied 
 test('touched templates use the unit helpers instead of conflated counts', () => {
   const dashboard = readView('views/admin/dashboard.ejs');
   assert.ok(dashboard.includes('formatPeopleSummary(counts)'));
-  assert.ok(dashboard.includes('Coming (people)'));
-  assert.ok(dashboard.includes('Declined (people)'));
-  assert.ok(dashboard.includes('No reply (people)'));
+  assert.ok(dashboard.includes('formatAddressReplySummary(counts)'));
+  assert.ok(dashboard.includes('<span class="count-lbl">Coming</span>'));
+  assert.ok(dashboard.includes('<span class="count-lbl">Maybe</span>'));
+  assert.ok(dashboard.includes('<span class="count-lbl">Can\'t come</span>'));
+  assert.ok(dashboard.includes('<span class="count-lbl">No reply yet</span>'));
   assert.ok(dashboard.includes('activeAudience.addressCount'));
   assert.doesNotMatch(dashboard, /invited player/);
   assert.doesNotMatch(dashboard, /<%= respondedCount %> responded/);
