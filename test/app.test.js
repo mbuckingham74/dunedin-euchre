@@ -1219,7 +1219,7 @@ test('admin RSVP override shows a validation error when no valid attendee is sel
   assert.match(redirectedBody, /Choose who is coming before saving this RSVP\./);
 });
 
-test('Dashboard Manage Roster and Add Member links preserve the later selected event (UX-04)', async () => {
+test('Dashboard Record a reply and Add a player links preserve the later selected event (UX-04)', async () => {
   insertParticipant();
   const earlier = insertEvent({ title: 'Earlier Euchre Night', event_date: '2999-04-15' });
   const later = insertEvent({ title: 'Later Euchre Night', event_date: '2999-05-15' });
@@ -1231,14 +1231,53 @@ test('Dashboard Manage Roster and Add Member links preserve the later selected e
   const body = await response.text();
 
   assert.equal(response.status, 200);
-  assert.match(body, new RegExp(`href="/admin/participants\\?eventId=${later.id}"[^>]*>Manage Roster`));
+  assert.match(body, new RegExp(`href="/admin/participants\\?eventId=${later.id}"[^>]*>Record a reply / player list</a>`));
   assert.match(
     body,
-    new RegExp(`href="/admin/participants\\?eventId=${later.id}#add-member"[^>]*>Add Member To Roster`)
+    new RegExp(`href="/admin/participants\\?eventId=${later.id}#add-member"[^>]*>Add a player</a>`)
   );
   assert.doesNotMatch(body, /href="\/admin\/participants"/);
   assert.doesNotMatch(body, /href="\/admin\/participants#add-member"/);
   assert.doesNotMatch(body, new RegExp(`href="/admin/participants\\?eventId=${earlier.id}`));
+});
+
+test('admin nav renders three primary tabs plus a More menu and marks More active on locations', async () => {
+  const cookie = await signInAsAdmin();
+
+  const response = await request(`${baseUrl}/admin/dashboard`, {
+    headers: { cookie }
+  });
+  const body = await response.text();
+
+  assert.equal(response.status, 200);
+  assert.match(body, /<a href="\/admin\/dashboard" class="admin-nav-brand">Dunedin Euchre<\/a>/);
+  assert.match(body, /href="\/admin\/dashboard" class="nav-link nav-active">Next Game<\/a>/);
+  assert.match(body, /href="\/admin\/events" class="nav-link">Schedule<\/a>/);
+  assert.match(body, /href="\/admin\/roster" class="nav-link">Players<\/a>/);
+  assert.match(body, /<button type="button" class="nav-link nav-more-toggle" aria-expanded="false" aria-controls="admin-nav-more-menu" data-nav-menu-toggle>More<\/button>/);
+  assert.match(body, /<div id="admin-nav-more-menu" class="admin-nav-menu" hidden data-nav-menu>/);
+  assert.match(body, /href="\/admin\/locations" class="admin-nav-menu-link">Locations<\/a>/);
+  assert.match(body, /href="\/admin\/notifications" class="admin-nav-menu-link">Email wording &amp; tests<\/a>/);
+  assert.match(body, /href="\/admin\/stats" class="admin-nav-menu-link">Stats<\/a>/);
+  assert.match(body, /href="\/admin\/testing" class="admin-nav-menu-link">Practice \/ Testing<\/a>/);
+  assert.match(body, /<div class="admin-nav-menu-divider" role="separator"><\/div>/);
+  assert.match(body, /href="\/admin\/logout" class="admin-nav-menu-link nav-menu-logout">Sign out<\/a>/);
+
+  const locationsResponse = await request(`${baseUrl}/admin/locations`, {
+    headers: { cookie }
+  });
+  const locationsBody = await locationsResponse.text();
+
+  assert.equal(locationsResponse.status, 200);
+  assert.match(locationsBody, /class="nav-link nav-more-toggle nav-active"/);
+  assert.match(locationsBody, /href="\/admin\/locations" class="admin-nav-menu-link nav-menu-active">Locations<\/a>/);
+  assert.match(locationsBody, /href="\/admin\/roster" class="nav-link">Players<\/a>/);
+
+  const participantsResponse = await request(`${baseUrl}/admin/participants`, {
+    headers: { cookie }
+  });
+  const participantsBody = await participantsResponse.text();
+  assert.match(participantsBody, /href="\/admin\/roster" class="nav-link nav-active">Players<\/a>/);
 });
 
 test('Participants page for a later event shows that event and distinguishes scope (UX-04)', async () => {
@@ -1748,6 +1787,7 @@ test('invite preview page shows the invitee view with the final send action', as
   assert.match(body, /Confirm and send RSVP to 2 addresses \(2 people\)/);
   assert.match(body, /data-confirm="Send RSVP emails now to 2 email addresses representing 2 people\?"/);
   assert.match(body, /Queue Day-Before Reminder/);
+  assert.match(body, /id="reminder" class="dashboard-note admin-anchor-section"/);
   assert.match(body, /9:00 AM EDT/);
   assert.match(body, /Invite Delivery/);
   assert.ok(body.includes(`src="/admin/event/${event.id}/preview?participantId=${participant.id}"`));
@@ -1768,10 +1808,10 @@ test('dashboard RSVP snapshot separates people counts from household address rep
   const body = await response.text();
 
   // People-level boxes: Alice coming, Bob declined, nobody maybe, 3 no reply.
-  assert.match(body, /1<\/span><span class="count-lbl">Coming \(people\)/);
-  assert.match(body, /1<\/span><span class="count-lbl">Declined \(people\)/);
-  assert.match(body, /0<\/span><span class="count-lbl">Maybe \(people\)/);
-  assert.match(body, /3<\/span><span class="count-lbl">No reply \(people\)/);
+  assert.match(body, /1<\/span><span class="count-lbl">Coming<\/span>/);
+  assert.match(body, /1<\/span><span class="count-lbl">Can't come<\/span>/);
+  assert.match(body, /0<\/span><span class="count-lbl">Maybe<\/span>/);
+  assert.match(body, /3<\/span><span class="count-lbl">No reply yet<\/span>/);
 
   // The split household is not summed as a bare "2 responded": people and
   // replied addresses are both named.
@@ -1784,8 +1824,11 @@ test('dashboard RSVP snapshot separates people counts from household address rep
   assert.doesNotMatch(body, /invited players/);
   assert.match(body, /People counts reflect today's active list, not who has been invited for this event yet\./);
 
-  // Roster card uses the same active-list units.
-  assert.match(body, /<strong>4 active addresses<\/strong>[\s\S]*?<strong>5 people<\/strong> on today's active list\./);
+  // The old dashboard roster preview card is gone; the summary above carries
+  // the same active-list units in plain words.
+  assert.doesNotMatch(body, /Open Full Roster/);
+  assert.match(body, /Who's coming/);
+  assert.match(body, /One household address replying can account for more than one person\./);
 });
 
 test('invite preview shows addresses and people in the send button and confirm text (UX-10 fixture)', async () => {
@@ -1977,6 +2020,406 @@ test('admin can queue the default day-before reminder for invite recipients', as
   }]);
 });
 
+test('dashboard renders the plain-English 1-2-3 checklist for the selected game', async () => {
+  insertParticipant();
+  const event = insertEvent({
+    title: 'Dunedin Euchre Night',
+    event_date: '2027-01-23',
+    is_published: 0
+  });
+  const cookie = await signInAsAdmin();
+
+  const response = await request(`${baseUrl}/admin/dashboard?eventId=${event.id}`, {
+    headers: { cookie }
+  });
+  const body = await response.text();
+
+  assert.equal(response.status, 200);
+  assert.match(body, /Saturday, January 23, 2027/);
+  assert.match(body, /Dunedin Euchre Night/);
+  assert.match(body, /<label class="form-label" for="dashboard-event-select">Change game<\/label>/);
+  assert.match(body, /<select id="dashboard-event-select" name="eventId" class="form-input">/);
+  assert.match(body, /href="\/admin\/event\/\d+\/edit" class="btn-secondary">Edit game<\/a>/);
+
+  assert.match(body, /Your 3 steps for this game/);
+  assert.match(body, /dashboard-step-badge">1</);
+  assert.match(body, /<h1 class="dashboard-hero-date">Saturday, January 23, 2027<\/h1>/);
+  assert.match(body, /Publish the game page/);
+  assert.match(body, /Still a draft\. Publishing lets invited guests see the details page \(it does not email anyone\)\./);
+  assert.match(body, new RegExp(`<form method="POST" action="/admin/event/${event.id}/publish">`));
+  assert.match(body, />Publish game page</);
+
+  assert.match(body, /dashboard-step-badge">2</);
+  assert.match(body, /Send invitations/);
+  assert.match(body, /Not sent yet\. 1 household \(1 person\) will receive an invite when you send\./);
+  assert.match(body, new RegExp(`href="/admin/event/${event.id}/invite-preview" class="btn-primary dashboard-step-btn">Preview &amp; send invites</a>`));
+
+  assert.match(body, /dashboard-step-badge">3</);
+  assert.match(body, /Schedule the day-before reminder/);
+  assert.match(body, /Available after you send invitations\./);
+  assert.doesNotMatch(body, />Queue reminder</);
+
+  assert.match(body, /Who's coming/);
+  assert.match(body, /<span class="count-lbl">Coming<\/span>/);
+  assert.match(body, /<span class="count-lbl">Maybe<\/span>/);
+  assert.match(body, /<span class="count-lbl">Can't come<\/span>/);
+  assert.match(body, /<span class="count-lbl">No reply yet<\/span>/);
+  assert.match(body, new RegExp(`href="/admin/participants\\?eventId=${event.id}"[^>]*>Record a reply / player list</a>`));
+  assert.match(body, new RegExp(`href="/admin/participants\\?eventId=${event.id}#add-member"[^>]*>Add a player</a>`));
+  assert.match(body, /Recent replies/);
+  assert.match(body, /No replies yet\./);
+
+  assert.doesNotMatch(body, /Quick Actions/);
+  assert.doesNotMatch(body, /Upcoming Schedule/);
+  assert.doesNotMatch(body, /Open Testing/);
+  assert.doesNotMatch(body, /Delete event/);
+  assert.doesNotMatch(body, /Active slug/);
+  assert.doesNotMatch(body, /Older event page URLs/);
+});
+
+test('POST /admin/event/:id/publish publishes a real event without sending email and redirects test events to testing', async () => {
+  const event = insertEvent({
+    title: 'Publish Me Event',
+    event_date: '2999-04-15',
+    is_published: 0
+  });
+  const testEvent = insertEvent({
+    title: '[TEST] Publish Redirect Event',
+    event_date: '2999-04-16',
+    is_published: 0
+  });
+  const cookie = await signInAsAdmin();
+  const publishUrl = `${baseUrl}/admin/event/${event.id}/publish`;
+
+  const anonymous = await request(publishUrl, {
+    method: 'POST',
+    redirect: 'manual'
+  });
+  assert.equal(anonymous.status, 302);
+  assert.equal(anonymous.headers.get('location'), '/admin');
+  assert.equal(db.prepare('SELECT is_published FROM events WHERE id = ?').get(event.id).is_published, 0);
+
+  const missingCsrf = await nativeFetch(publishUrl, {
+    method: 'POST',
+    headers: { cookie },
+    redirect: 'manual'
+  });
+  assert.equal(missingCsrf.status, 403);
+  assert.equal(db.prepare('SELECT is_published FROM events WHERE id = ?').get(event.id).is_published, 0);
+
+  const missing = await request(`${baseUrl}/admin/event/999999/publish`, {
+    method: 'POST',
+    headers: { cookie },
+    redirect: 'manual'
+  });
+  assert.equal(missing.status, 404);
+
+  const response = await request(publishUrl, {
+    method: 'POST',
+    headers: { cookie },
+    redirect: 'manual'
+  });
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get('location'), `/admin/dashboard?eventId=${event.id}`);
+  assert.equal(db.prepare('SELECT is_published FROM events WHERE id = ?').get(event.id).is_published, 1);
+
+  const dashboardResponse = await request(`${baseUrl}/admin/dashboard?eventId=${event.id}`, {
+    headers: { cookie }
+  });
+  const dashboardBody = await dashboardResponse.text();
+  assert.match(dashboardBody, /Game page published\. Invited guests who opened their personal RSVP link can now view it\. No emails were sent\./);
+  assert.match(dashboardBody, /Published — invited guests can open the game details page\./);
+  assert.match(dashboardBody, />View page</);
+  assert.doesNotMatch(dashboardBody, />Publish game page</);
+
+  const testResponse = await request(`${baseUrl}/admin/event/${testEvent.id}/publish`, {
+    method: 'POST',
+    headers: { cookie },
+    redirect: 'manual'
+  });
+  assert.equal(testResponse.status, 302);
+  assert.equal(testResponse.headers.get('location'), `/admin/testing?eventId=${testEvent.id}`);
+  assert.equal(db.prepare('SELECT is_published FROM events WHERE id = ?').get(testEvent.id).is_published, 0);
+});
+
+test('POST /admin/event/:id/schedule-reminder with return_to=dashboard redirects back to the dashboard', async () => {
+  const participant = insertParticipant({
+    name: 'Dashboard Reminder Person',
+    email: 'dashboard-reminder@example.com',
+    rsvp_token: 'dashboard-reminder-token'
+  });
+  const event = insertEvent({
+    title: 'Dashboard Reminder Event',
+    event_date: '2999-04-25'
+  });
+  const cookie = await signInAsAdmin();
+
+  const response = await request(`${baseUrl}/admin/event/${event.id}/schedule-reminder`, {
+    method: 'POST',
+    headers: {
+      cookie,
+      'Content-Type': 'application/x-www-form-urlencoded'
+    },
+    body: new URLSearchParams({ return_to: 'dashboard' }),
+    redirect: 'manual'
+  });
+
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get('location'), `/admin/dashboard?eventId=${event.id}`);
+  assert.equal(
+    db.prepare('SELECT COUNT(*) AS count FROM scheduled_reminders WHERE event_id = ? AND participant_id = ?').get(event.id, participant.id).count,
+    1
+  );
+
+  const dashboardResponse = await request(`${baseUrl}/admin/dashboard?eventId=${event.id}`, {
+    headers: { cookie }
+  });
+  const dashboardBody = await dashboardResponse.text();
+  assert.match(dashboardBody, /Reminder batch queued\./);
+  assert.match(dashboardBody, new RegExp(`href="/admin/event/${event.id}/invite-preview#reminder"[^>]*>View details</a>`));
+  assert.doesNotMatch(dashboardBody, />Queue reminder</);
+
+  const pendingStep3Start = dashboardBody.indexOf('Schedule the day-before reminder');
+  const pendingStep3 = dashboardBody.slice(
+    dashboardBody.lastIndexOf('<li class="dashboard-step">', pendingStep3Start),
+    dashboardBody.indexOf('</li>', pendingStep3Start)
+  );
+  assert.match(pendingStep3, /dashboard-step-badge-complete" aria-label="Done">✓</);
+});
+
+test('dashboard Step 2 uses truthful recorded wording and reveals Queue reminder after an invitation is recorded', async () => {
+  const participant = insertParticipant({
+    name: 'Recorded Invite Person',
+    email: 'recorded-invite@example.com',
+    rsvp_token: 'recorded-invite-token'
+  });
+  const event = insertEvent({
+    title: 'Recorded Invite Event',
+    event_date: '2999-04-25'
+  });
+  const attempt = createDeliveryAttempt({
+    purpose: 'invitation',
+    eventId: event.id,
+    participantId: participant.id,
+    recipientEmail: participant.email,
+    subject: 'Dunedin Euchre – RSVP for Recorded Invite Event'
+  });
+  markDeliveryAccepted(attempt.deliveryKey, {
+    providerMessageId: 'smtp-recorded-invite-1',
+    sentAt: '2999-04-20T12:00:00.000Z'
+  });
+  const cookie = await signInAsAdmin();
+
+  const response = await request(`${baseUrl}/admin/dashboard?eventId=${event.id}`, {
+    headers: { cookie }
+  });
+  const body = await response.text();
+
+  assert.equal(response.status, 200);
+  assert.match(body, /Invitations recorded for 1 household\./);
+  assert.doesNotMatch(body, /delivered to/i);
+  assert.match(body, new RegExp(`href="/admin/event/${event.id}/invite-status"[^>]*>Check delivery</a>`));
+  assert.match(body, new RegExp(`href="/admin/event/${event.id}/invite-preview"[^>]*>Preview / send again</a>`));
+  assert.match(body, new RegExp(`<form method="POST" action="/admin/event/${event.id}/schedule-reminder">`));
+  assert.match(body, /<input type="hidden" name="return_to" value="dashboard">/);
+  assert.match(body, />Queue reminder</);
+  assert.match(body, /Sends on .+ to households with a sent invite\./);
+});
+
+test('dashboard Step 3 shows ! and Review reminder (not done) for a failed-only reminder', async () => {
+  const participant = insertParticipant({
+    name: 'Failed Reminder Person',
+    email: 'failed-reminder@example.com',
+    rsvp_token: 'failed-reminder-token'
+  });
+  const event = insertEvent({
+    title: 'Failed Reminder Event',
+    event_date: '2999-04-25'
+  });
+  db.prepare(`
+    INSERT INTO scheduled_reminders (event_id, participant_id, kind, send_at, subject, status)
+    VALUES (?, ?, 'day_before_9am_pacific', '2999-04-24T13:00:00.000Z', 'Reminder', 'failed')
+  `).run(event.id, participant.id);
+  const cookie = await signInAsAdmin();
+
+  const response = await request(`${baseUrl}/admin/dashboard?eventId=${event.id}`, {
+    headers: { cookie }
+  });
+  const body = await response.text();
+
+  assert.equal(response.status, 200);
+  const step3Start = body.indexOf('Schedule the day-before reminder');
+  const step3 = body.slice(
+    body.lastIndexOf('<li class="dashboard-step">', step3Start),
+    body.indexOf('</li>', step3Start)
+  );
+  assert.match(step3, /dashboard-step-badge-warning[^>]*>!</);
+  assert.doesNotMatch(step3, /✓/);
+  assert.match(step3, /Reminder batch needs attention\./);
+  assert.match(step3, new RegExp(`href="/admin/event/${event.id}/invite-preview#reminder"[^>]*>Review reminder</a>`));
+  assert.doesNotMatch(step3, />Queue reminder</);
+});
+
+test('dashboard Step 3 shows ! and Review reminder (not done) for a mixed sent + failed reminder', async () => {
+  const sentParticipant = insertParticipant({
+    name: 'Mixed Sent Reminder Person',
+    email: 'mixed-sent-reminder@example.com',
+    rsvp_token: 'mixed-sent-reminder-token'
+  });
+  const failedParticipant = insertParticipant({
+    name: 'Mixed Failed Reminder Person',
+    email: 'mixed-failed-reminder@example.com',
+    rsvp_token: 'mixed-failed-reminder-token'
+  });
+  const event = insertEvent({
+    title: 'Mixed Reminder Event',
+    event_date: '2999-04-25'
+  });
+  const insertReminder = db.prepare(`
+    INSERT INTO scheduled_reminders (event_id, participant_id, kind, send_at, subject, status)
+    VALUES (?, ?, 'day_before_9am_pacific', '2999-04-24T13:00:00.000Z', 'Reminder', ?)
+  `);
+  insertReminder.run(event.id, sentParticipant.id, 'sent');
+  insertReminder.run(event.id, failedParticipant.id, 'failed');
+  const cookie = await signInAsAdmin();
+
+  const response = await request(`${baseUrl}/admin/dashboard?eventId=${event.id}`, {
+    headers: { cookie }
+  });
+  const body = await response.text();
+
+  assert.equal(response.status, 200);
+  const step3Start = body.indexOf('Schedule the day-before reminder');
+  const step3 = body.slice(
+    body.lastIndexOf('<li class="dashboard-step">', step3Start),
+    body.indexOf('</li>', step3Start)
+  );
+  assert.match(step3, /dashboard-step-badge-warning[^>]*>!/);
+  assert.doesNotMatch(step3, /✓/);
+  assert.match(step3, /Reminder batch needs attention\./);
+  assert.match(step3, new RegExp(`href="/admin/event/${event.id}/invite-preview#reminder"[^>]*>Review reminder</a>`));
+  assert.doesNotMatch(step3, />Queue reminder</);
+  assert.doesNotMatch(step3, />View details</);
+});
+
+test('dashboard Step 3 does not show a checkmark for a canceled-only reminder', async () => {
+  const participant = insertParticipant({
+    name: 'Canceled Reminder Person',
+    email: 'canceled-reminder@example.com',
+    rsvp_token: 'canceled-reminder-token'
+  });
+  const event = insertEvent({
+    title: 'Canceled Reminder Event',
+    event_date: '2999-04-25'
+  });
+  const attempt = createDeliveryAttempt({
+    purpose: 'invitation',
+    eventId: event.id,
+    participantId: participant.id,
+    recipientEmail: participant.email,
+    subject: 'Dunedin Euchre – RSVP for Canceled Reminder Event'
+  });
+  markDeliveryAccepted(attempt.deliveryKey, {
+    providerMessageId: 'smtp-canceled-reminder-invite-1',
+    sentAt: '2999-04-20T12:00:00.000Z'
+  });
+  db.prepare(`
+    INSERT INTO scheduled_reminders (event_id, participant_id, kind, send_at, subject, status)
+    VALUES (?, ?, 'day_before_9am_pacific', '2999-04-24T13:00:00.000Z', 'Reminder', 'canceled')
+  `).run(event.id, participant.id);
+  const cookie = await signInAsAdmin();
+
+  const response = await request(`${baseUrl}/admin/dashboard?eventId=${event.id}`, {
+    headers: { cookie }
+  });
+  const body = await response.text();
+
+  assert.equal(response.status, 200);
+  const step3Start = body.indexOf('Schedule the day-before reminder');
+  const step3 = body.slice(
+    body.lastIndexOf('<li class="dashboard-step">', step3Start),
+    body.indexOf('</li>', step3Start)
+  );
+  assert.match(step3, /dashboard-step-badge">3</);
+  assert.doesNotMatch(step3, /✓/);
+  assert.match(step3, />Queue reminder</);
+  assert.doesNotMatch(step3, />View details</);
+  assert.doesNotMatch(step3, />Review reminder</);
+});
+
+test('dashboard Step 3 shows a checkmark for a sent reminder', async () => {
+  const participant = insertParticipant({
+    name: 'Sent Reminder Person',
+    email: 'sent-reminder@example.com',
+    rsvp_token: 'sent-reminder-token'
+  });
+  const event = insertEvent({
+    title: 'Sent Reminder Event',
+    event_date: '2999-04-25'
+  });
+  db.prepare(`
+    INSERT INTO scheduled_reminders (event_id, participant_id, kind, send_at, subject, status)
+    VALUES (?, ?, 'day_before_9am_pacific', '2999-04-24T13:00:00.000Z', 'Reminder', 'sent')
+  `).run(event.id, participant.id);
+  const cookie = await signInAsAdmin();
+
+  const response = await request(`${baseUrl}/admin/dashboard?eventId=${event.id}`, {
+    headers: { cookie }
+  });
+  const body = await response.text();
+
+  assert.equal(response.status, 200);
+  const step3Start = body.indexOf('Schedule the day-before reminder');
+  const step3 = body.slice(
+    body.lastIndexOf('<li class="dashboard-step">', step3Start),
+    body.indexOf('</li>', step3Start)
+  );
+  assert.match(step3, /dashboard-step-badge-complete" aria-label="Done">✓</);
+  assert.match(step3, /Reminder batch already sent\./);
+  assert.match(step3, new RegExp(`href="/admin/event/${event.id}/invite-preview#reminder"[^>]*>View details</a>`));
+  assert.doesNotMatch(step3, />Queue reminder</);
+});
+
+test('dashboard Step 3 hides Queue reminder when the reminder window has passed', async () => {
+  const participant = insertParticipant({
+    name: 'Past Reminder Person',
+    email: 'past-reminder@example.com',
+    rsvp_token: 'past-reminder-token'
+  });
+  const event = insertEvent({
+    title: 'Past Reminder Event',
+    event_date: '2020-01-15'
+  });
+  const attempt = createDeliveryAttempt({
+    purpose: 'invitation',
+    eventId: event.id,
+    participantId: participant.id,
+    recipientEmail: participant.email,
+    subject: 'Dunedin Euchre – RSVP for Past Reminder Event'
+  });
+  markDeliveryAccepted(attempt.deliveryKey, {
+    providerMessageId: 'smtp-past-reminder-invite-1',
+    sentAt: '2020-01-10T12:00:00.000Z'
+  });
+  const cookie = await signInAsAdmin();
+
+  const response = await request(`${baseUrl}/admin/dashboard?eventId=${event.id}`, {
+    headers: { cookie }
+  });
+  const body = await response.text();
+
+  assert.equal(response.status, 200);
+  const step3Start = body.indexOf('Schedule the day-before reminder');
+  const step3 = body.slice(
+    body.lastIndexOf('<li class="dashboard-step">', step3Start),
+    body.indexOf('</li>', step3Start)
+  );
+  assert.match(step3, /dashboard-step-badge">3</);
+  assert.doesNotMatch(step3, /✓/);
+  assert.match(step3, /The reminder window for this game has passed\./);
+  assert.doesNotMatch(step3, />Queue reminder</);
+});
+
 test('dashboard edit links point to the dedicated event editor', async () => {
   insertParticipant({
     name: 'Preview Person',
@@ -1995,13 +2438,13 @@ test('dashboard edit links point to the dedicated event editor', async () => {
 
   assert.equal(response.status, 200);
   const body = await response.text();
-  assert.match(body, /Edit event/);
+  assert.match(body, /Edit game/);
   assert.match(body, new RegExp(`/admin/event/${event.id}/edit`));
   assert.match(body, /href="\/admin\/event\/\d+\/invite-preview"/);
-  assert.match(body, /href="\/admin\/event\/\d+\/invite-status"/);
-  assert.match(body, />Invite Preview</);
-  assert.match(body, />Invite Delivery</);
+  assert.match(body, />Preview &amp; send invites</);
+  assert.match(body, />Publish game page</);
   assert.doesNotMatch(body, /Confirm and send RSVP to 1 address/);
+  assert.doesNotMatch(body, /Delete event/);
 });
 
 test('event edit page includes the invitee list and preview workflow actions', async () => {
@@ -2798,7 +3241,7 @@ test('admin can send a single live invite from the invite delivery page', async 
   );
 });
 
-test('dashboard shows the full roster even when no event is selected', async () => {
+test('dashboard shows a calm empty state and simple nav when no event is selected', async () => {
   insertParticipant({
     name: 'Alice Invitee',
     email: 'alice.invitee@example.com',
@@ -2823,25 +3266,32 @@ test('dashboard shows the full roster even when no event is selected', async () 
 
   assert.equal(response.status, 200);
   const body = await response.text();
-  assert.match(body, /href="\/admin\/roster"/);
-  assert.match(body, /id="roster"/);
-  assert.match(body, /Quick Actions/);
-  assert.match(body, /Roster/);
-  assert.match(body, /Locations/);
-  assert.match(body, /Upcoming Schedule/);
-  assert.match(body, /href="\/admin\/testing"/);
+  assert.match(body, /No events scheduled yet\./);
+  assert.match(body, /href="\/admin\/events\?year=\d+#bulk-schedule" class="btn-primary">Build \d+ schedule<\/a>/);
+  assert.match(body, />\+ Add a single game<\/button>/);
+  assert.match(body, /data-form-toggle="create-form" aria-controls="create-form"/);
+
+  // The simple top navigation still reaches every admin area.
+  assert.match(body, /href="\/admin\/dashboard" class="[^"]*">Next Game<\/a>/);
+  assert.match(body, /href="\/admin\/events" class="[^"]*">Schedule<\/a>/);
+  assert.match(body, /href="\/admin\/roster" class="[^"]*">Players<\/a>/);
+  assert.match(body, /data-nav-menu-toggle>More<\/button>/);
+  assert.match(body, /href="\/admin\/locations"/);
   assert.match(body, /href="\/admin\/notifications"/);
-  assert.match(body, /Email Notifications/);
-  assert.match(body, /Open Testing/);
-  assert.match(body, /Everyone currently signed up to receive RSVP invitations\./);
-  assert.match(body, /Manage Roster/);
-  assert.match(body, /Add Member To Roster/);
-  assert.match(body, /href="\/admin\/participants#add-member"/);
-  assert.match(body, /<strong>2 active addresses<\/strong>\s*·\s*<strong>2 people<\/strong> on today's active list\./);
-  assert.match(body, /Alice Invitee/);
-  assert.match(body, /alice\.invitee@example\.com/);
-  assert.match(body, /Bob Invitee/);
-  assert.match(body, /bob\.invitee@example\.com/);
+  assert.match(body, /Email wording &amp; tests/);
+  assert.match(body, /href="\/admin\/testing"/);
+  assert.match(body, /Practice \/ Testing/);
+  assert.match(body, /href="\/admin\/logout"[^>]*>Sign out<\/a>/);
+
+  // The removed dashboard clutter stays gone, including the roster preview.
+  assert.doesNotMatch(body, /Quick Actions/);
+  assert.doesNotMatch(body, /Upcoming Schedule/);
+  assert.doesNotMatch(body, /Open Testing/);
+  assert.doesNotMatch(body, /id="roster"/);
+  assert.doesNotMatch(body, /Alice Invitee/);
+  assert.doesNotMatch(body, /alice\.invitee@example\.com/);
+  assert.doesNotMatch(body, /Bob Invitee/);
+  assert.doesNotMatch(body, /bob\.invitee@example\.com/);
   assert.doesNotMatch(body, /Inactive Invitee/);
   assert.doesNotMatch(body, /inactive\.invitee@example\.com/);
 });
@@ -3013,7 +3463,9 @@ test('dashboard can delete an event and return to the empty state', async () => 
 
   assert.equal(dashboardResponse.status, 200);
   assert.match(body, /No events scheduled yet\./);
-  assert.match(body, /Open Schedule/);
+  assert.match(body, /\+ Add a single game/);
+  assert.match(body, /class="btn-primary">Build \d+ schedule<\/a>/);
+  assert.doesNotMatch(body, /Delete event/);
 });
 
 test('roster page shows the global invite list from the database', async () => {
@@ -3099,7 +3551,8 @@ test('testing workspace is available from admin and shows the end-to-end tools',
 
   assert.equal(response.status, 200);
   const body = await response.text();
-  assert.match(body, /class="nav-link nav-active">Testing</);
+  assert.match(body, /class="nav-link nav-more-toggle nav-active"/);
+  assert.match(body, /href="\/admin\/testing" class="admin-nav-menu-link nav-menu-active">Practice \/ Testing<\/a>/);
   assert.match(body, /Testing Workspace/);
   assert.match(body, /Create Standalone \[TEST\] Event/);
   assert.match(body, /Clone From Real Event/);
@@ -3418,6 +3871,10 @@ test('admin event create and update routes persist slug settings and keep old sl
     headers: { cookie },
     redirect: 'manual'
   });
+  const editResponse = await request(`${baseUrl}/admin/event/${eventId}/edit`, {
+    headers: { cookie }
+  });
+  const editBody = await editResponse.text();
   const dashboardResponse = await request(`${baseUrl}/admin/dashboard?eventId=${eventId}`, {
     headers: { cookie }
   });
@@ -3425,10 +3882,13 @@ test('admin event create and update routes persist slug settings and keep old sl
 
   assert.equal(oldSlugResponse.status, 302);
   assert.equal(oldSlugResponse.headers.get('location'), `/event/${eventId}`);
+  assert.equal(editResponse.status, 200);
+  assert.match(editBody, /No active slug\. The event ID fallback URL is in use\./);
+  assert.match(editBody, /Older Event URLs/);
+  assert.match(editBody, /http:\/\/127\.0\.0\.1\/e\/summer-social-2026/);
   assert.equal(dashboardResponse.status, 200);
-  assert.match(dashboardBody, /None active\. Using the event ID fallback URL\./);
-  assert.match(dashboardBody, /Older event page URLs/);
-  assert.match(dashboardBody, /http:\/\/127\.0\.0\.1\/e\/summer-social-2026/);
+  assert.doesNotMatch(dashboardBody, /Active slug/);
+  assert.doesNotMatch(dashboardBody, /Older event page URLs/);
 });
 
 test('changing a slug keeps older public slug links working via redirect', async () => {
@@ -3470,6 +3930,10 @@ test('changing a slug keeps older public slug links working via redirect', async
   const currentSlugResponse = await request(`${baseUrl}/e/summer-social`, {
     headers: { cookie }
   });
+  const editResponse = await request(`${baseUrl}/admin/event/${event.id}/edit`, {
+    headers: { cookie }
+  });
+  const editBody = await editResponse.text();
   const dashboardResponse = await request(`${baseUrl}/admin/dashboard?eventId=${event.id}`, {
     headers: { cookie }
   });
@@ -3478,10 +3942,12 @@ test('changing a slug keeps older public slug links working via redirect', async
   assert.equal(oldSlugResponse.status, 302);
   assert.equal(oldSlugResponse.headers.get('location'), '/e/summer-social');
   assert.equal(currentSlugResponse.status, 200);
+  assert.equal(editResponse.status, 200);
+  assert.match(editBody, /Active slug: <code>summer-social<\/code>/);
+  assert.match(editBody, /http:\/\/127\.0\.0\.1\/e\/spring-social/);
+  assert.doesNotMatch(editBody, /redirects to the current event page\./);
   assert.equal(dashboardResponse.status, 200);
-  assert.match(dashboardBody, /<code>summer-social<\/code>/);
-  assert.match(dashboardBody, /http:\/\/127\.0\.0\.1\/e\/spring-social/);
-  assert.match(dashboardBody, /redirects to the current event page\./);
+  assert.doesNotMatch(dashboardBody, /Active slug/);
 });
 
 test('admin event routes reject duplicate public slugs, including older redirected ones', async () => {
@@ -4299,7 +4765,7 @@ test('dashboard defaults to the nearest upcoming production event', async () => 
   assert.match(body, /April Game/);
 });
 
-test('dashboard upcoming schedule shows a clickable edit action for draft events', async () => {
+test('dashboard shows a clickable edit action for a selected draft event', async () => {
   const event = insertEvent({
     title: 'Future Draft Game',
     event_date: getNextScheduledDateKey(),
@@ -4307,14 +4773,18 @@ test('dashboard upcoming schedule shows a clickable edit action for draft events
   });
   const cookie = await signInAsAdmin();
 
-  const response = await request(`${baseUrl}/admin/dashboard`, {
+  const response = await request(`${baseUrl}/admin/dashboard?eventId=${event.id}`, {
     headers: { cookie }
   });
   const body = await response.text();
 
   assert.equal(response.status, 200);
-  assert.match(body, /Edit draft/);
-  assert.match(body, new RegExp(`/admin/event/${event.id}/edit`));
+  assert.match(body, />Edit game<\/a>/);
+  assert.match(body, new RegExp(`href="/admin/event/${event.id}/edit"[^>]*>Edit game</a>`));
+  assert.match(body, />Publish game page</);
+  assert.match(body, /No players on your list yet\./);
+  assert.match(body, new RegExp(`href="/admin/participants\\?eventId=${event.id}#add-member"[^>]*>Add players</a>`));
+  assert.doesNotMatch(body, /Upcoming Schedule/);
 });
 
 test('future events are created as drafts even when publish is requested immediately', async () => {

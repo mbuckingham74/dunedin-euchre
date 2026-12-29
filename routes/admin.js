@@ -23,6 +23,7 @@ const {
   formatTime
 } = require('../services/email');
 const { getEventInviteDeliveryStatus } = require('../services/invite-status');
+const { listEventInvitationDeliveries } = require('../services/email-delivery-history');
 const {
   REMINDER_SEND_HOUR,
   REMINDER_TIME_ZONE,
@@ -1526,6 +1527,30 @@ router.get('/dashboard', requireAdmin, (req, res) => {
     ))
     .slice(0, 3);
 
+  // Local SQLite history only: never call the live delivery API on dashboard load.
+  const invitationDeliveries = event ? listEventInvitationDeliveries(event.id) : [];
+  const invitedAddressCount = new Set(
+    invitationDeliveries
+      .map(row => String(row.recipient_email || '').trim().toLowerCase())
+      .filter(Boolean)
+  ).size;
+  const hasInvitesSent = invitedAddressCount > 0;
+  const reminderSummary = event ? getEventReminderSummary(event.id) : null;
+  const reminderStatusLabel = getReminderStatusLabel(reminderSummary);
+  const hasActiveReminder = Boolean(reminderSummary && (reminderSummary.pending > 0 || reminderSummary.processing > 0 || reminderSummary.sent > 0));
+  const hasFailedReminder = Boolean(reminderSummary && reminderSummary.failed > 0);
+  let reminderSchedule = null;
+  if (event) {
+    try {
+      reminderSchedule = getDefaultReminderSchedule(event);
+    } catch {
+      reminderSchedule = null;
+    }
+  }
+  const reminderScheduleFormatted = reminderSchedule ? formatReminderTimestamp(reminderSchedule.scheduledAt) : '';
+  const reminderWindowPassed = Boolean(isSelectedEventPast || (reminderSchedule && Date.parse(reminderSchedule.scheduledAt) <= Date.now()));
+  const hasReminderScheduled = hasActiveReminder;
+
   res.render('admin/dashboard', {
     event,
     roster,
@@ -1561,9 +1586,35 @@ router.get('/dashboard', requireAdmin, (req, res) => {
     hasUpcomingEvent,
     isSelectedEventPast,
     bulkScheduleTargetYear,
+    invitationDeliveries,
+    invitedAddressCount,
+    hasInvitesSent,
+    reminderSummary,
+    reminderStatusLabel,
+    reminderScheduleFormatted,
+    hasReminderScheduled,
+    hasActiveReminder,
+    hasFailedReminder,
+    reminderWindowPassed,
     flash: req.session.flash || null
   });
   delete req.session.flash;
+});
+
+// ── POST /admin/event/:id/publish ───────────────────────────
+router.post('/event/:id/publish', requireAdmin, (req, res) => {
+  const event = getEventById(req.params.id);
+  if (!event) {
+    return res.status(404).send('<h1 style="font-family:sans-serif;padding:2rem">Event not found.</h1>');
+  }
+
+  if (isTestEvent(event)) {
+    return res.redirect(buildTestingRedirect(event.id));
+  }
+
+  db.prepare('UPDATE events SET is_published = 1 WHERE id = ?').run(event.id);
+  req.session.flash = 'Game page published. Invited guests who opened their personal RSVP link can now view it. No emails were sent.';
+  return res.redirect(buildDashboardRedirect(event.id));
 });
 
 // ── GET /admin/notifications ────────────────────────────────
@@ -2886,10 +2937,15 @@ router.post('/event/:id/schedule-reminder', requireAdmin, async (req, res) => {
     return res.status(404).send('<h1 style="font-family:sans-serif;padding:2rem">Event not found.</h1>');
   }
 
+  const returnToDashboard = String((req.body && req.body.return_to) || '').trim() === 'dashboard';
+  const redirectPath = returnToDashboard
+    ? buildDashboardRedirect(event.id)
+    : buildInvitePreviewPath(event.id);
+
   const participants = listActiveParticipants();
   if (participants.length === 0) {
     req.session.flash = 'Add at least one active invitee before scheduling a reminder.';
-    return res.redirect(buildInvitePreviewPath(event.id));
+    return res.redirect(redirectPath);
   }
 
   try {
@@ -2901,7 +2957,7 @@ router.post('/event/:id/schedule-reminder', requireAdmin, async (req, res) => {
     req.session.flash = `Unable to queue the reminder: ${error.message}`;
   }
 
-  res.redirect(buildInvitePreviewPath(event.id));
+  res.redirect(redirectPath);
 });
 
 // ── POST /admin/event/:id/send-invite ───────────────────────

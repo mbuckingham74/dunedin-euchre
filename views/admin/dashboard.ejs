@@ -20,338 +20,231 @@
     <% } %>
 
     <img src="/images/dunedin-logo-transparent.png" alt="Dunedin Euchre" class="dashboard-logo">
-    <div class="dashboard-grid">
-      <section class="card admin-card dashboard-card dashboard-card-main">
-        <div class="card-header">
-          <div class="admin-card-header-text">
-            <h2 class="card-title">Current Event</h2>
-            <p class="admin-card-copy">The selected game stays front and center, with quick follow-up actions close by.</p>
-          </div>
-        </div>
 
-        <% if (allEvents.length > 0) { %>
-          <form method="GET" action="/admin/dashboard" class="inline-form event-selector-form">
-            <div class="form-row">
-              <div class="form-group">
-                <label class="form-label">View event</label>
-                <select name="eventId" class="form-input">
-                  <% allEvents.forEach(function(item) { %>
-                    <option value="<%= item.id %>" <%= selectedEventId === item.id ? 'selected' : '' %>>
-                      <%= item.event_date %> · <%= getEventTitle(item) %>
-                    </option>
-                  <% }); %>
-                </select>
-              </div>
-              <button type="submit" class="btn-secondary" style="align-self:flex-end;">Load</button>
-            </div>
-          </form>
-        <% } %>
+    <% if (event) { %>
+      <% const publicPath = buildPublicEventPath(event); %>
+      <% const arrivalNotes = getArrivalNotes(event); %>
 
-        <% if (event) { %>
-          <% const publicPath = buildPublicEventPath(event); %>
-          <% const arrivalNotes = getArrivalNotes(event); %>
-
-          <div class="dashboard-current-shell">
-            <div class="dashboard-current-summary">
-              <p class="dashboard-kicker">Selected event</p>
-              <h3 class="dashboard-current-title"><%= getEventTitle(event) %></h3>
-              <div class="dashboard-status-row">
-                <span class="status-pill <%= isEventPublished(event) ? 'pill-yes' : 'pill-none' %>">
-                  <%= isEventPublished(event) ? 'Published' : 'Draft' %>
-                </span>
-                <span class="status-pill <%= isPublicRosterVisible(event) ? 'pill-yes' : 'pill-none' %>">
-                  <%= isPublicRosterVisible(event) ? 'Names visible' : 'Names hidden' %>
-                </span>
-                <% if (isSelectedEventPast) { %>
-                  <span class="status-pill pill-maybe">Past event</span>
-                <% } %>
-                <span class="status-pill pill-none"><%= formatAddressReplySummary(counts) %></span>
-              </div>
-            </div>
-
-            <% if (!hasUpcomingEvent) { %>
-              <div class="dashboard-note dashboard-bulk-note">
-                <p class="dashboard-bulk-note-copy">No upcoming events are scheduled yet. This event has already passed.</p>
-                <a href="/admin/events?year=<%= bulkScheduleTargetYear %>#bulk-schedule" class="btn-primary btn-sm">Build <%= bulkScheduleTargetYear %> schedule</a>
-              </div>
-            <% } %>
-
-            <div class="dashboard-detail-grid">
-              <article class="dashboard-detail-card">
-                <p class="dashboard-detail-label">When</p>
-                <p class="dashboard-detail-value"><%= formatEventDate(event.event_date) %></p>
-                <p class="dashboard-detail-meta"><%= formatTime(event.start_time) %> – <%= formatTime(event.end_time) %></p>
-              </article>
-
-              <article class="dashboard-detail-card">
-                <p class="dashboard-detail-label">Where</p>
-                <p class="dashboard-detail-value"><%= event.location_name %></p>
-                <% if (event.location_address) { %>
-                  <p class="dashboard-detail-meta dashboard-detail-multiline"><%= event.location_address %></p>
-                <% } %>
-                <% if (event.map_link_url) { %>
-                  <a href="<%= event.map_link_url %>" target="_blank" rel="noreferrer" class="event-map-link">Open map</a>
-                <% } %>
-              </article>
-
-              <article class="dashboard-detail-card">
-                <p class="dashboard-detail-label">Event page links</p>
-                <% if (isEventPublished(event)) { %>
-                  <a href="<%= publicPath %>" target="_blank" rel="noopener noreferrer" class="rsvp-link-preview"><%= baseUrl + publicPath %></a>
-                <% } else { %>
-                  <p class="dashboard-detail-meta">Draft only. Publish the event page to make it available to invited guests who opened their personal RSVP link (and admins). Publishing does not send invitations, and uninvited visitors cannot open it.</p>
-                <% } %>
-
-                <% if (event.public_slug) { %>
-                  <p class="dashboard-detail-meta">Active slug: <code><%= event.public_slug %></code></p>
-                <% } else if (publicSlugHistory.length > 0) { %>
-                  <p class="dashboard-detail-meta">None active. Using the event ID fallback URL.</p>
-                <% } %>
-
-                <% if (previousPublicSlugs.length > 0) { %>
-                  <div class="dashboard-link-list">
-                    <p class="dashboard-detail-label" style="margin-top:0.2rem;">Older event page URLs</p>
-                    <% previousPublicSlugs.forEach(function(entry) { %>
-                      <div>
-                        <a href="/e/<%= entry.slug %>" target="_blank" rel="noopener noreferrer" class="rsvp-link-preview"><%= baseUrl %>/e/<%= entry.slug %></a>
-                        <p class="dashboard-detail-meta">
-                          <%= isEventPublished(event)
-                            ? 'redirects to the current event page.'
-                            : 'stays reserved for this event while the page is draft.' %>
-                        </p>
-                      </div>
+      <div class="dashboard-flow">
+        <section class="card admin-card dashboard-hero-card">
+          <% if (allEvents.length > 0) { %>
+            <form method="GET" action="/admin/dashboard" class="inline-form event-selector-form dashboard-event-selector">
+              <div class="form-row">
+                <div class="form-group">
+                  <label class="form-label" for="dashboard-event-select">Change game</label>
+                  <select id="dashboard-event-select" name="eventId" class="form-input">
+                    <% allEvents.forEach(function(item) { %>
+                      <option value="<%= item.id %>" <%= selectedEventId === item.id ? 'selected' : '' %>>
+                        <%= item.event_date %> · <%= getEventTitle(item) %>
+                      </option>
                     <% }); %>
+                  </select>
+                </div>
+                <button type="submit" class="btn-secondary dashboard-selector-btn">Load</button>
+              </div>
+            </form>
+          <% } %>
+
+          <p class="dashboard-kicker">Selected game</p>
+          <h1 class="dashboard-hero-date"><%= formatEventDate(event.event_date) %></h1>
+          <p class="dashboard-hero-title"><%= getEventTitle(event) %></p>
+          <div class="dashboard-status-row">
+            <span class="status-pill <%= isEventPublished(event) ? 'pill-yes' : 'pill-none' %>">
+              <%= isEventPublished(event) ? 'Published' : 'Draft' %>
+            </span>
+            <% if (isSelectedEventPast) { %>
+              <span class="status-pill pill-maybe">Past event</span>
+            <% } %>
+          </div>
+
+          <div class="dashboard-detail-grid dashboard-hero-details">
+            <article class="dashboard-detail-card">
+              <p class="dashboard-detail-label">When</p>
+              <p class="dashboard-detail-value"><%= formatEventDate(event.event_date) %></p>
+              <p class="dashboard-detail-meta"><%= formatTime(event.start_time) %> – <%= formatTime(event.end_time) %></p>
+            </article>
+
+            <article class="dashboard-detail-card">
+              <p class="dashboard-detail-label">Where</p>
+              <p class="dashboard-detail-value"><%= event.location_name %></p>
+              <% if (event.location_address) { %>
+                <p class="dashboard-detail-meta dashboard-detail-multiline"><%= event.location_address %></p>
+              <% } %>
+              <% if (event.map_link_url) { %>
+                <a href="<%= event.map_link_url %>" target="_blank" rel="noreferrer" class="event-map-link">Open map</a>
+              <% } %>
+            </article>
+          </div>
+
+          <% if (!hasUpcomingEvent) { %>
+            <div class="dashboard-note dashboard-bulk-note">
+              <p class="dashboard-bulk-note-copy">No upcoming events are scheduled yet. This event has already passed.</p>
+              <a href="/admin/events?year=<%= bulkScheduleTargetYear %>#bulk-schedule" class="btn-primary btn-sm">Build <%= bulkScheduleTargetYear %> schedule</a>
+            </div>
+          <% } %>
+
+          <% if (arrivalNotes) { %>
+            <div class="dashboard-note">
+              <span class="notes-label">Event notes</span>
+              <p class="notes-text"><%= arrivalNotes %></p>
+            </div>
+          <% } %>
+
+          <div class="admin-actions dashboard-hero-actions">
+            <a href="<%= buildEventEditPath(event.id) %>" class="btn-secondary">Edit game</a>
+            <% if (isEventPublished(event)) { %>
+              <a href="<%= publicPath %>" target="_blank" rel="noopener noreferrer" class="btn-secondary">Open game page</a>
+            <% } %>
+          </div>
+        </section>
+
+        <section class="card admin-card dashboard-checklist-card">
+          <h2 class="card-title dashboard-section-title">Your 3 steps for this game</h2>
+
+          <ol class="dashboard-steps">
+            <li class="dashboard-step">
+              <% if (isEventPublished(event)) { %>
+                <span class="dashboard-step-badge dashboard-step-badge-complete" aria-label="Done">✓</span>
+              <% } else { %>
+                <span class="dashboard-step-badge">1</span>
+              <% } %>
+              <div class="dashboard-step-body">
+                <h3 class="dashboard-step-title">Publish the game page</h3>
+                <% if (isEventPublished(event)) { %>
+                  <p class="dashboard-step-text">Published — invited guests can open the game details page.</p>
+                  <a href="<%= publicPath %>" target="_blank" rel="noopener noreferrer" class="btn-secondary dashboard-step-btn">View page</a>
+                <% } else { %>
+                  <p class="dashboard-step-text">Still a draft. Publishing lets invited guests see the details page (it does not email anyone).</p>
+                  <form method="POST" action="/admin/event/<%= event.id %>/publish"><input type="hidden" name="_csrf" value="<%= _csrf %>"><button type="submit" class="btn-primary dashboard-step-btn">Publish game page</button></form>
+                <% } %>
+              </div>
+            </li>
+
+            <li class="dashboard-step">
+              <% if (inviteParticipants.length === 0) { %>
+                <span class="dashboard-step-badge">2</span>
+              <% } else if (!hasInvitesSent) { %>
+                <span class="dashboard-step-badge">2</span>
+              <% } else { %>
+                <span class="dashboard-step-badge dashboard-step-badge-complete" aria-label="Done">✓</span>
+              <% } %>
+              <div class="dashboard-step-body">
+                <h3 class="dashboard-step-title">Send invitations</h3>
+                <% if (inviteParticipants.length === 0) { %>
+                  <p class="dashboard-step-text">No players on your list yet.</p>
+                  <a href="/admin/participants?eventId=<%= event.id %>#add-member" class="btn-secondary dashboard-step-btn">Add players</a>
+                <% } else if (!hasInvitesSent) { %>
+                  <p class="dashboard-step-text">Not sent yet. <%= activeAudience.addressCount %> household<%= activeAudience.addressCount === 1 ? '' : 's' %> (<%= formatPeopleLabel(activeAudience.peopleCount) %>) will receive an invite when you send.</p>
+                  <a href="/admin/event/<%= event.id %>/invite-preview" class="btn-primary dashboard-step-btn">Preview &amp; send invites</a>
+                <% } else { %>
+                  <p class="dashboard-step-text">Invitations recorded for <%= invitedAddressCount %> household<%= invitedAddressCount === 1 ? '' : 's' %>.</p>
+                  <div class="dashboard-step-links">
+                    <a href="/admin/event/<%= event.id %>/invite-status" class="btn-primary dashboard-step-btn">Check delivery</a>
+                    <a href="/admin/event/<%= event.id %>/invite-preview" class="btn-secondary dashboard-step-btn">Preview / send again</a>
                   </div>
                 <% } %>
-              </article>
-            </div>
-
-            <% if (arrivalNotes) { %>
-              <div class="dashboard-note">
-                <span class="notes-label">Event notes</span>
-                <p class="notes-text"><%= arrivalNotes %></p>
               </div>
-            <% } %>
+            </li>
 
-            <div class="admin-actions">
-              <a href="<%= buildEventEditPath(event.id) %>" class="btn-secondary">Edit event</a>
-              <% if (inviteParticipants.length > 0) { %>
-                <a href="/admin/event/<%= event.id %>/invite-preview" class="btn-secondary">Invite Preview</a>
-                <a href="/admin/event/<%= event.id %>/invite-status" class="btn-secondary">Invite Delivery</a>
+            <li class="dashboard-step">
+              <% if (hasFailedReminder) { %>
+                <span class="dashboard-step-badge dashboard-step-badge-warning" aria-label="Needs attention">!</span>
+              <% } else if (hasActiveReminder) { %>
+                <span class="dashboard-step-badge dashboard-step-badge-complete" aria-label="Done">✓</span>
+              <% } else { %>
+                <span class="dashboard-step-badge">3</span>
               <% } %>
-              <form
-                method="POST"
-                action="/admin/event/<%= event.id %>/delete"
-                data-confirm="Delete this event and all of its RSVP responses? This cannot be undone."
-              >
-                <input type="hidden" name="_csrf" value="<%= _csrf %>">
-                <button type="submit" class="btn-secondary btn-danger">Delete event</button>
-              </form>
-            </div>
+              <div class="dashboard-step-body">
+                <h3 class="dashboard-step-title">Schedule the day-before reminder</h3>
+                <% if (hasFailedReminder) { %>
+                  <p class="dashboard-step-text"><%= reminderStatusLabel %></p>
+                  <a href="/admin/event/<%= event.id %>/invite-preview#reminder" class="btn-secondary dashboard-step-btn">Review reminder</a>
+                <% } else if (hasActiveReminder) { %>
+                  <p class="dashboard-step-text"><%= reminderStatusLabel %></p>
+                  <a href="/admin/event/<%= event.id %>/invite-preview#reminder" class="btn-secondary dashboard-step-btn">View details</a>
+                <% } else if (!hasInvitesSent || inviteParticipants.length === 0) { %>
+                  <p class="dashboard-step-text">Available after you send invitations.</p>
+                <% } else if (reminderWindowPassed) { %>
+                  <p class="dashboard-step-text">The reminder window for this game has passed.</p>
+                <% } else { %>
+                  <p class="dashboard-step-text"><% if (reminderScheduleFormatted) { %>Sends on <%= reminderScheduleFormatted %> to households with a sent invite.<% } else { %>Sends the day before the game to households with a sent invite.<% } %></p>
+                  <form method="POST" action="/admin/event/<%= event.id %>/schedule-reminder"><input type="hidden" name="_csrf" value="<%= _csrf %>"><input type="hidden" name="return_to" value="dashboard"><button type="submit" class="btn-secondary dashboard-step-btn">Queue reminder</button></form>
+                <% } %>
+              </div>
+            </li>
+          </ol>
+        </section>
 
-          </div>
-        <% } else { %>
-          <div class="dashboard-empty-state">
-            <p class="dashboard-empty-title">No events scheduled yet.</p>
-            <p class="admin-card-copy">Create the first event here, or use the schedule page to work from the recurring fourth-Saturday dates.</p>
-          </div>
-        <% } %>
-      </section>
+        <section class="card admin-card dashboard-rsvp-card">
+          <h2 class="card-title dashboard-section-title">Who's coming</h2>
 
-      <section class="card admin-card dashboard-card dashboard-card-side">
-        <div class="card-header">
-          <div class="admin-card-header-text">
-            <h2 class="card-title">Quick Actions</h2>
-            <p class="admin-card-copy">The most common admin tasks should stay one click away.</p>
-          </div>
-        </div>
-
-        <div class="dashboard-action-stack">
-          <button type="button" class="btn-primary dashboard-action-button" data-form-toggle="create-form" aria-controls="create-form" aria-expanded="<%= createFormVisible ? 'true' : 'false' %>">+ New Event</button>
-          <a href="/admin/events" class="btn-secondary dashboard-action-button">Open Schedule</a>
-          <a href="/admin/notifications" class="btn-secondary dashboard-action-button">Email Notifications</a>
-          <a href="/admin/testing" class="btn-secondary dashboard-action-button">Open Testing</a>
-          <a href="<%= event ? `/admin/participants?eventId=${event.id}` : '/admin/participants' %>" class="btn-secondary dashboard-action-button">Manage Roster</a>
-          <a href="/admin/locations" class="btn-secondary dashboard-action-button">Manage Locations</a>
-          <% if (event && isEventPublished(event)) { %>
-            <a href="<%= buildPublicEventPath(event) %>" target="_blank" rel="noopener noreferrer" class="btn-secondary dashboard-action-button">Open Current Event Page</a>
-          <% } %>
-        </div>
-      </section>
-
-      <section class="card admin-card dashboard-card dashboard-card-third">
-        <div class="card-header">
-          <div class="admin-card-header-text">
-            <h2 class="card-title">RSVP Snapshot</h2>
-            <p class="admin-card-copy">A quick read on the current event response mix.</p>
-          </div>
-        </div>
-
-        <% if (event) { %>
           <div class="admin-counts dashboard-counts">
-            <div class="admin-count-box count-yes"><span class="count-num"><%= counts.yes %></span><span class="count-lbl">Coming (people)</span></div>
-            <div class="admin-count-box count-maybe"><span class="count-num"><%= counts.maybe %></span><span class="count-lbl">Maybe (people)</span></div>
-            <div class="admin-count-box count-no"><span class="count-num"><%= counts.no %></span><span class="count-lbl">Declined (people)</span></div>
-            <div class="admin-count-box count-none"><span class="count-num"><%= counts.none %></span><span class="count-lbl">No reply (people)</span></div>
+            <div class="admin-count-box count-yes"><span class="count-num"><%= counts.yes %></span><span class="count-lbl">Coming</span></div>
+            <div class="admin-count-box count-maybe"><span class="count-num"><%= counts.maybe %></span><span class="count-lbl">Maybe</span></div>
+            <div class="admin-count-box count-no"><span class="count-num"><%= counts.no %></span><span class="count-lbl">Can't come</span></div>
+            <div class="admin-count-box count-none"><span class="count-num"><%= counts.none %></span><span class="count-lbl">No reply yet</span></div>
           </div>
+
           <p class="admin-card-note dashboard-summary-note">
             <%- formatPeopleSummary(counts) %>
           </p>
           <p class="admin-card-note dashboard-summary-note">
-            People counts reflect today's active list, not who has been invited for this event yet.
+            <%= formatAddressReplySummary(counts) %>. People counts reflect today's active list, not who has been invited for this event yet.
             One household address replying can account for more than one person.
           </p>
-        <% } else { %>
-          <p class="admin-card-note">Once an event is created, response totals will show here.</p>
-        <% } %>
-      </section>
 
-      <section id="roster" class="card admin-card admin-anchor-section dashboard-card dashboard-card-third">
-        <div class="card-header">
-          <div class="admin-card-header-text">
-            <h2 class="card-title">Roster</h2>
-            <p class="admin-card-copy">Everyone currently signed up to receive RSVP invitations. This is the ongoing shared list for all games, not a single event.</p>
+          <div class="admin-actions dashboard-rsvp-actions">
+            <a href="/admin/participants?eventId=<%= event.id %>" class="btn-secondary">Record a reply / player list</a>
+            <a href="/admin/participants?eventId=<%= event.id %>#add-member" class="btn-secondary">Add a player</a>
           </div>
-        </div>
 
-        <% if (inviteParticipants.length > 0) { %>
-          <p class="admin-card-note dashboard-summary-note">
-            <strong><%= activeAudience.addressCount %> active addresses</strong> ·
-            <strong><%= formatPeopleLabel(activeAudience.peopleCount) %></strong> on today's active list.
-            These addresses will receive event invites when invites are sent.
-          </p>
-          <div class="dashboard-mini-list">
-            <% rosterPreview.forEach(function(participant) { %>
-              <div class="dashboard-mini-item">
-                <span class="dashboard-mini-title"><%= participant.name %></span>
-                <span class="dashboard-mini-meta"><%= participant.email %></span>
-              </div>
-            <% }); %>
-          </div>
-          <% if (inviteParticipants.length > rosterPreview.length) { %>
-            <p class="admin-card-note" style="margin-top:0.85rem;">+ <%= inviteParticipants.length - rosterPreview.length %> more addresses on the roster.</p>
+          <h3 class="dashboard-recent-title">Recent replies</h3>
+          <% if (recentResponses.length > 0) { %>
+            <div class="dashboard-response-list">
+              <% recentResponses.forEach(function(response) { %>
+                <article class="dashboard-response-item">
+                  <div>
+                    <p class="dashboard-mini-title"><%= response.name %></p>
+                    <% if (response.comment) { %>
+                      <p class="dashboard-mini-meta"><%= response.comment %></p>
+                    <% } else { %>
+                      <p class="dashboard-mini-meta">Updated <%= new Date(response.updated_at + 'Z').toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) %></p>
+                    <% } %>
+                  </div>
+
+                  <div class="dashboard-response-side">
+                    <% if (response.status === 'yes') { %>
+                      <span class="status-pill pill-yes">Yes</span>
+                    <% } else if (response.status === 'no') { %>
+                      <span class="status-pill pill-no">No</span>
+                    <% } else { %>
+                      <span class="status-pill pill-maybe">Maybe</span>
+                    <% } %>
+                    <span class="date-cell"><%= new Date(response.updated_at + 'Z').toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) %></span>
+                  </div>
+                </article>
+              <% }); %>
+            </div>
+          <% } else { %>
+            <p class="admin-card-note">No replies yet.</p>
           <% } %>
-        <% } else { %>
-          <p class="admin-card-note">No one is on the roster yet. Add participants to start sending invitations.</p>
-        <% } %>
+        </section>
 
-        <div class="admin-actions" style="margin-top:1rem;">
-          <a href="/admin/roster" class="btn-secondary">Open Full Roster</a>
-          <a href="<%= event ? `/admin/participants?eventId=${event.id}` : '/admin/participants' %>" class="btn-secondary">Manage Roster</a>
-          <a href="<%= event ? `/admin/participants?eventId=${event.id}#add-member` : '/admin/participants#add-member' %>" class="btn-secondary">Add Member To Roster</a>
+        <div class="dashboard-footer-actions">
+          <button type="button" class="btn-secondary" data-form-toggle="create-form" aria-controls="create-form" aria-expanded="<%= createFormVisible ? 'true' : 'false' %>">+ Add a single game</button>
+          <a href="/admin/events" class="btn-secondary">Open schedule</a>
+          <a href="/admin/roster" class="btn-secondary">Full player list</a>
+        </div>
+      </div>
+    <% } else { %>
+      <section class="card admin-card dashboard-empty-card">
+        <h2 class="dashboard-empty-title">No events scheduled yet.</h2>
+        <div class="dashboard-empty-actions">
+          <a href="/admin/events?year=<%= bulkScheduleTargetYear %>#bulk-schedule" class="btn-primary">Build <%= bulkScheduleTargetYear %> schedule</a>
+          <button type="button" class="btn-secondary" data-form-toggle="create-form" aria-controls="create-form" aria-expanded="<%= createFormVisible ? 'true' : 'false' %>">+ Add a single game</button>
         </div>
       </section>
-
-      <section class="card admin-card dashboard-card dashboard-card-third">
-        <div class="card-header">
-          <div class="admin-card-header-text">
-            <h2 class="card-title">Locations</h2>
-            <p class="admin-card-copy">Reusable venue details for event creation.</p>
-          </div>
-        </div>
-
-        <% if (locations.length > 0) { %>
-          <p class="admin-card-note dashboard-summary-note">
-            <strong><%= locations.length %></strong> saved location<%= locations.length === 1 ? '' : 's' %> ready to use.
-          </p>
-          <div class="dashboard-mini-list">
-            <% locationHighlights.forEach(function(location) { %>
-              <div class="dashboard-mini-item">
-                <span class="dashboard-mini-title"><%= location.name %></span>
-                <span class="dashboard-mini-meta"><%= location.event_count %> event<%= location.event_count === 1 ? '' : 's' %></span>
-              </div>
-            <% }); %>
-          </div>
-        <% } else { %>
-          <p class="admin-card-note">No saved locations yet. Add the first venue to make event creation easier.</p>
-        <% } %>
-
-        <div class="admin-actions" style="margin-top:1rem;">
-          <a href="/admin/locations" class="btn-secondary">Manage Locations</a>
-          <a href="/admin/locations" class="btn-secondary">Add Location</a>
-        </div>
-      </section>
-
-      <section class="card admin-card dashboard-card dashboard-card-half">
-        <div class="card-header">
-          <div class="admin-card-header-text">
-            <h2 class="card-title">Upcoming Schedule</h2>
-            <p class="admin-card-copy">The next few fourth-Saturday slots stay visible without opening the full schedule.</p>
-          </div>
-          <a href="/admin/events" class="btn-secondary btn-sm">View All</a>
-        </div>
-
-        <div class="dashboard-schedule-list">
-          <% upcomingDashboardEntries.forEach(function(entry) { %>
-            <article class="dashboard-schedule-item">
-              <div>
-                <p class="dashboard-mini-title"><%= entry.formattedDate %></p>
-                <% if (entry.hasEvent) { %>
-                  <p class="dashboard-mini-meta"><%= getEventTitle(entry.primaryEvent) %></p>
-                <% } else { %>
-                  <p class="dashboard-mini-meta">No event created yet.</p>
-                <% } %>
-              </div>
-
-              <div class="dashboard-schedule-actions">
-                <% if (entry.hasEvent) { %>
-                  <% if (isEventPublished(entry.primaryEvent)) { %>
-                    <span class="status-pill pill-yes">Published</span>
-                  <% } else { %>
-                    <a href="<%= buildEventEditPath(entry.primaryEvent.id) %>" class="btn-sm btn-secondary">Edit draft</a>
-                  <% } %>
-                  <a href="/admin/dashboard?eventId=<%= entry.primaryEvent.id %>" class="btn-sm btn-secondary">Open</a>
-                <% } else { %>
-                  <span class="status-pill pill-none">Not created</span>
-                  <a href="/admin/events#scheduled-<%= entry.dateKey %>" class="btn-sm btn-secondary">Schedule</a>
-                <% } %>
-              </div>
-            </article>
-          <% }); %>
-        </div>
-      </section>
-
-      <section class="card admin-card dashboard-card dashboard-card-half">
-        <div class="card-header">
-          <div class="admin-card-header-text">
-            <h2 class="card-title">Recent Responses</h2>
-            <p class="admin-card-copy">The latest RSVP changes for the selected event.</p>
-          </div>
-        </div>
-
-        <% if (event && recentResponses.length > 0) { %>
-          <div class="dashboard-response-list">
-            <% recentResponses.forEach(function(response) { %>
-              <article class="dashboard-response-item">
-                <div>
-                  <p class="dashboard-mini-title"><%= response.name %></p>
-                  <% if (response.comment) { %>
-                    <p class="dashboard-mini-meta"><%= response.comment %></p>
-                  <% } else { %>
-                    <p class="dashboard-mini-meta">Updated <%= new Date(response.updated_at + 'Z').toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) %></p>
-                  <% } %>
-                </div>
-
-                <div class="dashboard-response-side">
-                  <% if (response.status === 'yes') { %>
-                    <span class="status-pill pill-yes">Yes</span>
-                  <% } else if (response.status === 'no') { %>
-                    <span class="status-pill pill-no">No</span>
-                  <% } else { %>
-                    <span class="status-pill pill-maybe">Maybe</span>
-                  <% } %>
-                  <span class="date-cell"><%= new Date(response.updated_at + 'Z').toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) %></span>
-                </div>
-              </article>
-            <% }); %>
-          </div>
-        <% } else if (event) { %>
-          <p class="admin-card-note">No RSVP replies yet for <strong><%= getEventTitle(event) %></strong>.</p>
-        <% } else { %>
-          <p class="admin-card-note">Responses will appear here after people start replying to an event invite.</p>
-        <% } %>
-      </section>
-    </div>
+    <% } %>
 
     <section id="create-form" class="card admin-card dashboard-form-card" style="display:<%= createFormVisible ? 'block' : 'none' %>;margin-top:1.5rem;">
       <div class="card-header">
