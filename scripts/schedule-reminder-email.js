@@ -165,7 +165,7 @@ function listActiveParticipants() {
 
 function getReminderRecipients(statuses, options) {
   return statuses
-    .filter(status => status && status.emailId)
+    .filter(status => status && status.emailId && status.group !== 'unknown')
     .filter(status => options.includeIssue || status.group !== 'issue')
     .map(status => status.participant);
 }

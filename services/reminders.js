@@ -116,7 +116,12 @@ function buildReminderSubject(event) {
 
 function getEligibleReminderRecipients(delivery, options = {}) {
   return delivery.statuses
-    .filter(status => status && status.emailId && (options.includeIssue || status.group !== 'issue'))
+    .filter(status => (
+      status
+      && status.emailId
+      && status.group !== 'unknown'
+      && (options.includeIssue || status.group !== 'issue')
+    ))
     .map(status => status.participant);
 }
 

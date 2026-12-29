@@ -94,6 +94,22 @@ test('reminder recipient selection excludes delivery issues unless explicitly in
   assert.deepEqual(getEligibleReminderRecipients(delivery, { includeIssue: true }), [accepted, issue]);
 });
 
+test('reminder recipient selection always excludes unknown-outcome sends', () => {
+  const accepted = { id: 1, email: 'accepted@example.com' };
+  const unknownNoId = { id: 4, email: 'unknown-no-id@example.com' };
+  const unknownWithId = { id: 5, email: 'unknown-with-id@example.com' };
+  const delivery = {
+    statuses: [
+      { participant: accepted, emailId: 'invite-1', group: 'delivered' },
+      { participant: unknownNoId, emailId: null, group: 'unknown' },
+      { participant: unknownWithId, emailId: 'invite-unknown', group: 'unknown' }
+    ]
+  };
+
+  assert.deepEqual(getEligibleReminderRecipients(delivery), [accepted]);
+  assert.deepEqual(getEligibleReminderRecipients(delivery, { includeIssue: true }), [accepted]);
+});
+
 test('SQLite reminder worker sends due reminders through the injected SMTP2GO sender and records IDs', async () => {
   const event = createEvent('Due Reminder Event', '2026-11-20');
   const participant = createParticipant('due-reminder@example.com');

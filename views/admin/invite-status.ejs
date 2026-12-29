@@ -14,8 +14,13 @@
   <div class="admin-content">
 
     <% if (flash) { %>
-      <div class="flash-msg"><%= flash %></div>
+      <% const flashMessage = typeof flash === 'string' ? flash : flash.message; %>
+      <% const flashTone = flash && flash.type === 'error' ? ' flash-msg-error' : ''; %>
+      <div class="flash-msg<%= flashTone %>"><%= flashMessage %></div>
     <% } %>
+    <% const deliveryRefreshFailed = Boolean(delivery.refreshFailed || delivery.error); %>
+    <% const deliverySummary = delivery.summary || {}; %>
+    <% const deliveryStatuses = Array.isArray(delivery.statuses) ? delivery.statuses : []; %>
 
     <img src="/images/dunedin-logo-transparent.png" alt="Dunedin Euchre" class="dashboard-logo">
 
@@ -37,8 +42,10 @@
         <a href="<%= dashboardPath %>" class="btn-secondary">Back to Dashboard</a>
         <a href="<%= invitePreviewPath %>" class="btn-secondary">Open Invite Preview</a>
         <a href="/event/<%= event.id %>" target="_blank" rel="noopener noreferrer" class="btn-secondary">Open Event Page</a>
-        <% if (delivery.available) { %>
-          <p class="dashboard-detail-meta invite-preview-meta">Last checked: <%= formatInviteSentAt(delivery.checkedAt) %></p>
+        <% if (deliveryRefreshFailed) { %>
+          <p class="dashboard-detail-meta invite-preview-meta">Activity check unavailable (showing saved records)<% if (delivery.checkedAt) { %> — last attempted <%= formatInviteSentAt(delivery.checkedAt) %> (failed)<% } %></p>
+        <% } else if (delivery.available) { %>
+          <p class="dashboard-detail-meta invite-preview-meta">Last checked: <%= formatInviteSentAt(delivery.lastRefreshedAt || delivery.checkedAt) %></p>
         <% } %>
       </div>
 
@@ -56,23 +63,31 @@
         </p>
       </div>
 
-      <% if (!delivery.available) { %>
+      <% if (delivery.error) { %>
+        <div class="dashboard-note" role="alert" style="margin-bottom:1rem;">
+          <span class="notes-label">Live provider activity could not be refreshed</span>
+          <p class="notes-text">Live provider activity could not be refreshed right now. Showing saved delivery records below — statuses may be out of date until the check succeeds. <%= delivery.error %></p>
+        </div>
+      <% } %>
+
+      <% if (!delivery.available && deliveryStatuses.length === 0) { %>
         <div class="dashboard-note">
           <span class="notes-label">Delivery status unavailable</span>
           <p class="notes-text"><%= delivery.error %></p>
         </div>
       <% } else { %>
         <div class="admin-counts dashboard-counts" style="margin-bottom:1rem;">
-          <div class="admin-count-box count-yes"><span class="count-num"><%= delivery.summary.delivered %></span><span class="count-lbl">Delivered</span></div>
-          <div class="admin-count-box count-maybe"><span class="count-num"><%= delivery.summary.pending %></span><span class="count-lbl">In flight</span></div>
-          <div class="admin-count-box count-no"><span class="count-num"><%= delivery.summary.issue %></span><span class="count-lbl">Needs help</span></div>
-          <div class="admin-count-box count-none"><span class="count-num"><%= delivery.summary.missing %></span><span class="count-lbl">Missing</span></div>
+          <div class="admin-count-box count-yes"><span class="count-num"><%= deliverySummary.delivered || 0 %></span><span class="count-lbl">Delivered</span></div>
+          <div class="admin-count-box count-maybe"><span class="count-num"><%= deliverySummary.pending || 0 %></span><span class="count-lbl">Awaiting confirmation</span></div>
+          <div class="admin-count-box count-unknown"><span class="count-num"><%= deliverySummary.unknown || 0 %></span><span class="count-lbl">Unknown</span></div>
+          <div class="admin-count-box count-no"><span class="count-num"><%= deliverySummary.issue || 0 %></span><span class="count-lbl">Needs attention</span></div>
+          <div class="admin-count-box count-none"><span class="count-num"><%= deliverySummary.missing || 0 %></span><span class="count-lbl">Not sent</span></div>
         </div>
 
         <p class="admin-card-note dashboard-summary-note">
-          <strong><%= delivery.summary.delivered %></strong> of
-          <strong><%= delivery.statuses.length %></strong>
-          active participant<%= delivery.statuses.length === 1 ? '' : 's' %> currently show a delivered invite email.
+          <strong><%= deliverySummary.delivered || 0 %></strong> of
+          <strong><%= deliveryStatuses.length %></strong>
+          active addresses show confirmed delivery.
         </p>
 
         <div class="admin-table-wrap" style="margin-top:1rem;">
@@ -87,7 +102,7 @@
               </tr>
             </thead>
             <tbody>
-              <% delivery.statuses.forEach(function(entry) { %>
+              <% deliveryStatuses.forEach(function(entry) { %>
                 <tr>
                   <td><%= entry.participant.name %></td>
                   <td><%= entry.participant.email %></td>
@@ -107,6 +122,10 @@
                         <input type="hidden" name="participant_id" value="<%= entry.participant.id %>">
                         <button type="submit" class="btn-sm btn-secondary">Send Now</button>
                       </form>
+                    <% } else if (entry.group === 'unknown') { %>
+                      <span class="dashboard-detail-meta">Check provider activity before resending</span>
+                    <% } else if (entry.group === 'pending') { %>
+                      <span class="dashboard-detail-meta">Awaiting delivery confirmation</span>
                     <% } else { %>
                       <span class="dashboard-detail-meta">No action needed</span>
                     <% } %>

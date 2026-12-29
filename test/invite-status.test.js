@@ -14,7 +14,8 @@ const db = require('../db/database');
 const { createDeliveryAttempt, markDeliveryAccepted } = require('../services/email-delivery-history');
 const {
   formatInviteDeliveryLabel,
-  getEventInviteDeliveryStatus
+  getEventInviteDeliveryStatus,
+  getInviteDeliveryGroup
 } = require('../services/invite-status');
 
 test.after(() => {
@@ -72,7 +73,10 @@ test('invite status uses SQLite message IDs and refreshes matching SMTP2GO activ
 
   assert.equal(queryCount, 1);
   assert.equal(delivery.available, true);
-  assert.deepEqual(delivery.summary, { delivered: 1, pending: 0, issue: 0, missing: 0 });
+  assert.equal(delivery.refreshFailed, false);
+  assert.equal(delivery.lastRefreshedAt, delivery.checkedAt);
+  assert.ok(delivery.checkedAt);
+  assert.deepEqual(delivery.summary, { delivered: 1, pending: 0, issue: 0, unknown: 0, missing: 0 });
   assert.equal(delivery.statuses[0].emailId, 'smtp-invite-66');
   assert.equal(delivery.statuses[0].group, 'delivered');
   assert.equal(delivery.statuses[0].label, 'Delivered');
@@ -102,10 +106,52 @@ test('ambiguous invitation sends remain visible and do not appear missing', asyn
     searchActivity: async () => ({ events: [], continue_token: null })
   });
 
-  assert.equal(delivery.summary.pending, 1);
+  assert.equal(delivery.summary.unknown, 1);
+  assert.equal(delivery.summary.pending, 0);
   assert.equal(delivery.summary.missing, 0);
+  assert.equal(delivery.statuses[0].group, 'unknown');
   assert.equal(delivery.statuses[0].emailId, null);
   assert.equal(delivery.statuses[0].label, 'Delivery Unknown');
+});
+
+test('sending invitation sends are grouped as unknown, not pending', async () => {
+  const participant = { id: 53, name: 'Sally Example', email: 'sally@example.com' };
+  const event = { id: 9, title: 'Sending Euchre' };
+  createDeliveryAttempt({
+    purpose: 'invitation',
+    eventId: event.id,
+    participantId: participant.id,
+    recipientEmail: participant.email,
+    subject: 'Dunedin Euchre – RSVP for Sending Euchre'
+  });
+
+  const delivery = await getEventInviteDeliveryStatus([participant], event, {
+    apiKey: 'smtp-test-key',
+    searchActivity: async () => ({ events: [], continue_token: null })
+  });
+
+  assert.equal(delivery.summary.unknown, 1);
+  assert.equal(delivery.summary.pending, 0);
+  assert.equal(delivery.statuses[0].group, 'unknown');
+  assert.equal(delivery.statuses[0].label, 'Delivery Unknown');
+  assert.equal(delivery.statuses[0].emailId, null);
+});
+
+test('getInviteDeliveryGroup keeps delivered, pending, issue, and unknown distinct', () => {
+  assert.equal(getInviteDeliveryGroup('delivered'), 'delivered');
+  assert.equal(getInviteDeliveryGroup('opened'), 'delivered');
+  assert.equal(getInviteDeliveryGroup('accepted'), 'pending');
+  assert.equal(getInviteDeliveryGroup('processed'), 'pending');
+  assert.equal(getInviteDeliveryGroup(null, 'accepted'), 'pending');
+  assert.equal(getInviteDeliveryGroup('hard-bounced'), 'issue');
+  assert.equal(getInviteDeliveryGroup('rejected'), 'issue');
+  assert.equal(getInviteDeliveryGroup('spam'), 'issue');
+  assert.equal(getInviteDeliveryGroup('failed'), 'issue');
+  assert.equal(getInviteDeliveryGroup(null, 'failed'), 'issue');
+  assert.equal(getInviteDeliveryGroup('ambiguous'), 'unknown');
+  assert.equal(getInviteDeliveryGroup(null, 'ambiguous'), 'unknown');
+  assert.equal(getInviteDeliveryGroup('sending'), 'unknown');
+  assert.equal(getInviteDeliveryGroup(null, 'sending'), 'unknown');
 });
 
 test('cached delivery status remains visible when SMTP2GO activity is temporarily unavailable', async () => {
@@ -120,15 +166,21 @@ test('cached delivery status remains visible when SMTP2GO activity is temporaril
 
   assert.equal(delivery.available, true);
   assert.equal(delivery.error, 'SMTP2GO activity unavailable.');
+  assert.equal(delivery.refreshFailed, true);
+  assert.equal(delivery.lastRefreshedAt, null);
+  assert.ok(delivery.checkedAt);
   assert.equal(delivery.statuses[0].emailId, 'smtp-cached');
   assert.equal(delivery.statuses[0].label, 'Accepted');
+  assert.equal(delivery.statuses[0].group, 'pending');
+  assert.deepEqual(delivery.summary, { delivered: 0, pending: 1, issue: 0, unknown: 0, missing: 0 });
 });
 
 test('invite status marks participants missing without a stored invitation', async () => {
   const participant = { id: 61, name: 'Taylor Example', email: 'taylor@example.com' };
   const delivery = await getEventInviteDeliveryStatus([participant], { id: 8 });
 
-  assert.deepEqual(delivery.summary, { delivered: 0, pending: 0, issue: 0, missing: 1 });
+  assert.deepEqual(delivery.summary, { delivered: 0, pending: 0, issue: 0, unknown: 0, missing: 1 });
+  assert.equal(delivery.refreshFailed, false);
   assert.equal(delivery.statuses[0].group, 'missing');
   assert.equal(delivery.statuses[0].sentAt, null);
 });

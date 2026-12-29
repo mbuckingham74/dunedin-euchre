@@ -39,9 +39,14 @@ function getInviteDeliveryGroup(lastEvent, deliveryStatus = null) {
     'rejected',
     'unsubscribed',
     'canceled',
+    'cancelled',
     'failed'
   ].includes(normalizedEvent)) {
     return 'issue';
+  }
+
+  if (normalizedEvent === 'ambiguous' || normalizedEvent === 'sending') {
+    return 'unknown';
   }
 
   return 'pending';
@@ -178,7 +183,9 @@ async function getEventInviteDeliveryStatus(participants, event, options = {}) {
     return {
       available: true,
       checkedAt,
-      summary: { delivered: 0, pending: 0, issue: 0, missing: defaultStatuses.length },
+      lastRefreshedAt: checkedAt,
+      refreshFailed: false,
+      summary: { delivered: 0, pending: 0, issue: 0, unknown: 0, missing: defaultStatuses.length },
       statuses: defaultStatuses,
       error: null
     };
@@ -223,7 +230,7 @@ async function getEventInviteDeliveryStatus(participants, event, options = {}) {
     latestByRecipient.set(recipient, record);
   }
 
-  const summary = { delivered: 0, pending: 0, issue: 0, missing: 0 };
+  const summary = { delivered: 0, pending: 0, issue: 0, unknown: 0, missing: 0 };
   const statuses = roster.map(participant => {
     const record = latestByRecipient.get(normalizeEmail(participant.email)) || null;
     const group = record
@@ -234,6 +241,7 @@ async function getEventInviteDeliveryStatus(participants, event, options = {}) {
       Boolean(record),
       record && record.delivery_status
     );
+    if (!Object.prototype.hasOwnProperty.call(summary, group)) summary[group] = 0;
     summary[group] += 1;
 
     return {
@@ -250,6 +258,8 @@ async function getEventInviteDeliveryStatus(participants, event, options = {}) {
   return {
     available: true,
     checkedAt,
+    lastRefreshedAt: errorMessage ? null : checkedAt,
+    refreshFailed: Boolean(errorMessage),
     summary,
     statuses,
     error: errorMessage

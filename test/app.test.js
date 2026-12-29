@@ -28,7 +28,26 @@ const emailService = require(emailServicePath);
 emailService.sendMagicLink = async () => {};
 const sentRsvpInvites = [];
 const sentNotificationEmails = [];
+const inviteSendOutcomes = new Map();
 async function recordRsvpInviteSend(participant, event) {
+  const outcome = inviteSendOutcomes.get(participant.email);
+  if (outcome === 'ambiguous') {
+    const error = new Error('Connection closed before response.');
+    error.ambiguous = true;
+    error.deliveryKey = 'test-ambiguous-delivery-key';
+    throw error;
+  }
+  if (outcome === 'ambiguous-blocked') {
+    const error = new Error('The previous invitation result is uncertain. Check delivery status before sending it again.');
+    error.name = 'email_delivery_ambiguous_error';
+    error.deliveryKey = 'test-ambiguous-delivery-key';
+    throw error;
+  }
+  if (outcome === 'failed') {
+    const error = new Error('SMTP2GO rejected the message.');
+    error.statusCode = 422;
+    throw error;
+  }
   sentRsvpInvites.push({
     participant: { ...participant },
     event: { ...event }
@@ -51,10 +70,13 @@ inviteStatusService.getEventInviteDeliveryStatus = async (participants, event) =
     : {
       available: true,
       checkedAt: '2999-04-15T12:00:00.000Z',
+      lastRefreshedAt: '2999-04-15T12:00:00.000Z',
+      refreshFailed: false,
       summary: {
         delivered: participants.length,
         pending: 0,
         issue: 0,
+        unknown: 0,
         missing: 0
       },
       statuses: participants.map(participant => ({
@@ -393,6 +415,7 @@ test.beforeEach(() => {
   resetUploadsDirectory();
   sentRsvpInvites.length = 0;
   sentNotificationEmails.length = 0;
+  inviteSendOutcomes.clear();
   emailService.sendRsvpInvite = recordRsvpInviteSend;
   mockInviteDeliveryStatus = null;
 });
@@ -1397,10 +1420,13 @@ test('admin can queue the default day-before reminder for invite recipients', as
   mockInviteDeliveryStatus = async participants => ({
     available: true,
     checkedAt: '2999-04-22T12:00:00.000Z',
+    lastRefreshedAt: '2999-04-22T12:00:00.000Z',
+    refreshFailed: false,
     summary: {
       delivered: participants.length,
       pending: 0,
       issue: 0,
+      unknown: 0,
       missing: 0
     },
     statuses: participants.map(entry => ({
@@ -1845,10 +1871,13 @@ test('invite delivery page shows live status for each participant', async () => 
   mockInviteDeliveryStatus = participants => ({
     available: true,
     checkedAt: '2999-04-15T12:00:00.000Z',
+    lastRefreshedAt: '2999-04-15T12:00:00.000Z',
+    refreshFailed: false,
     summary: {
       delivered: 1,
       pending: 0,
       issue: 0,
+      unknown: 0,
       missing: 1
     },
     statuses: participants.map(participant => ({
@@ -1875,7 +1904,265 @@ test('invite delivery page shows live status for each participant', async () => 
   assert.match(body, /No action needed/);
   assert.match(body, /Send Now/);
   assert.match(body, /1<\/span><span class="count-lbl">Delivered/);
-  assert.match(body, /1<\/span><span class="count-lbl">Missing/);
+  assert.match(body, /0<\/span><span class="count-lbl">Awaiting confirmation/);
+  assert.match(body, /0<\/span><span class="count-lbl">Unknown/);
+  assert.match(body, /0<\/span><span class="count-lbl">Needs attention/);
+  assert.match(body, /1<\/span><span class="count-lbl">Not sent/);
+  assert.doesNotMatch(body, /In flight/);
+  assert.match(body, /active addresses show confirmed delivery/);
+});
+
+test('invite delivery page warns on provider activity outage and keeps saved unknown rows without a blind resend', async () => {
+  const participant = insertParticipant({
+    name: 'Unknown Person',
+    email: 'unknown-delivery@example.com',
+    rsvp_token: 'unknown-delivery-token'
+  });
+  const event = insertEvent({
+    title: 'Delivery Outage Event',
+    event_date: '2999-04-15'
+  });
+  mockInviteDeliveryStatus = participants => ({
+    available: true,
+    checkedAt: '2999-04-15T12:00:00.000Z',
+    lastRefreshedAt: null,
+    refreshFailed: true,
+    summary: {
+      delivered: 0,
+      pending: 0,
+      issue: 0,
+      unknown: 1,
+      missing: 0
+    },
+    statuses: participants.map(entry => ({
+      participant: entry,
+      sentAt: entry.id === participant.id ? '2999-04-15T12:00:00.000Z' : null,
+      emailId: null,
+      lastEvent: 'ambiguous',
+      group: 'unknown',
+      label: 'Delivery Unknown'
+    })),
+    error: 'SMTP2GO activity unavailable <script>alert(1)</script>.'
+  });
+  const cookie = await signInAsAdmin();
+
+  const response = await request(`${baseUrl}/admin/event/${event.id}/invite-status`, {
+    headers: { cookie }
+  });
+
+  assert.equal(response.status, 200);
+  const body = await response.text();
+  assert.match(body, /Live provider activity could not be refreshed right now/);
+  assert.match(body, /showing saved delivery records below/i);
+  assert.match(body, /Activity check unavailable \(showing saved records\)/);
+  assert.doesNotMatch(body, /Last checked:/);
+  assert.match(body, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+  assert.doesNotMatch(body, /<script>alert\(1\)<\/script>/);
+  assert.match(body, /Unknown Person/);
+  assert.match(body, /unknown-delivery@example\.com/);
+  assert.match(body, /Delivery Unknown/);
+  assert.match(body, /1<\/span><span class="count-lbl">Unknown/);
+  assert.match(body, /Check provider activity before resending/);
+  assert.doesNotMatch(body, /No action needed/);
+  assert.doesNotMatch(body, /Send Now/);
+});
+
+test('invite delivery page shows awaiting confirmation guidance for pending rows', async () => {
+  const pendingParticipant = insertParticipant({
+    name: 'Pending Person',
+    email: 'pending-delivery@example.com',
+    rsvp_token: 'pending-delivery-token'
+  });
+  const deliveredParticipant = insertParticipant({
+    name: 'Confirmed Person',
+    email: 'confirmed-delivery@example.com',
+    rsvp_token: 'confirmed-delivery-token'
+  });
+  const event = insertEvent({
+    title: 'Pending Delivery Event',
+    event_date: '2999-04-15'
+  });
+  mockInviteDeliveryStatus = participants => ({
+    available: true,
+    checkedAt: '2999-04-15T12:00:00.000Z',
+    lastRefreshedAt: '2999-04-15T12:00:00.000Z',
+    refreshFailed: false,
+    summary: {
+      delivered: 1,
+      pending: 1,
+      issue: 0,
+      unknown: 0,
+      missing: 0
+    },
+    statuses: participants.map(entry => ({
+      participant: entry,
+      sentAt: '2999-04-15T12:00:00.000Z',
+      emailId: `email-${entry.id}`,
+      lastEvent: entry.id === pendingParticipant.id ? 'accepted' : 'delivered',
+      group: entry.id === pendingParticipant.id ? 'pending' : 'delivered',
+      label: entry.id === pendingParticipant.id ? 'Accepted' : 'Delivered'
+    })),
+    error: null
+  });
+  const cookie = await signInAsAdmin();
+
+  const response = await request(`${baseUrl}/admin/event/${event.id}/invite-status`, {
+    headers: { cookie }
+  });
+
+  assert.equal(response.status, 200);
+  const body = await response.text();
+  assert.match(body, /Awaiting delivery confirmation/);
+  assert.match(body, /1<\/span><span class="count-lbl">Awaiting confirmation/);
+  assert.doesNotMatch(body, /In flight/);
+  assert.match(body, /active addresses show confirmed delivery/);
+  assert.doesNotMatch(body, /Send Now/);
+});
+
+test('bulk notify receipt says accepted and distinguishes unknown from failed', async () => {
+  insertParticipant({
+    name: 'Accepted Person',
+    email: 'bulk-accepted@example.com',
+    rsvp_token: 'bulk-accepted-token'
+  });
+  insertParticipant({
+    name: 'Unknown Person',
+    email: 'bulk-unknown@example.com',
+    rsvp_token: 'bulk-unknown-token'
+  });
+  insertParticipant({
+    name: 'Failed Person',
+    email: 'bulk-failed@example.com',
+    rsvp_token: 'bulk-failed-token'
+  });
+  const event = insertEvent({
+    title: 'Bulk Notify Event',
+    event_date: '2999-04-15'
+  });
+  inviteSendOutcomes.set('bulk-unknown@example.com', 'ambiguous');
+  inviteSendOutcomes.set('bulk-failed@example.com', 'failed');
+  const cookie = await signInAsAdmin();
+
+  const response = await request(`${baseUrl}/admin/event/${event.id}/notify`, {
+    method: 'POST',
+    headers: { cookie },
+    redirect: 'manual'
+  });
+
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get('location'), `/admin/dashboard?eventId=${event.id}`);
+  assert.equal(sentRsvpInvites.length, 1);
+
+  const dashboardResponse = await request(`${baseUrl}/admin/dashboard?eventId=${event.id}`, {
+    headers: { cookie }
+  });
+  const body = await dashboardResponse.text();
+  assert.match(
+    body,
+    /Invites processed: 1 accepted by provider, 1 outcome unknown \(check Invite Delivery before resending\), 1 failed\./
+  );
+  assert.doesNotMatch(body, /delivered/);
+});
+
+test('single send-invite receipt distinguishes accepted, failed, and outcome unknown', async () => {
+  const unknownParticipant = insertParticipant({
+    name: 'Single Unknown',
+    email: 'single-unknown@example.com',
+    rsvp_token: 'single-unknown-token'
+  });
+  const failedParticipant = insertParticipant({
+    name: 'Single Failed',
+    email: 'single-failed@example.com',
+    rsvp_token: 'single-failed-token'
+  });
+  const acceptedParticipant = insertParticipant({
+    name: 'Single Accepted',
+    email: 'single-accepted@example.com',
+    rsvp_token: 'single-accepted-token'
+  });
+  const event = insertEvent({
+    title: 'Single Send Event',
+    event_date: '2999-04-15'
+  });
+  inviteSendOutcomes.set('single-unknown@example.com', 'ambiguous');
+  inviteSendOutcomes.set('single-failed@example.com', 'failed');
+  const cookie = await signInAsAdmin();
+
+  async function sendAndReadFlash(participantId) {
+    const sendResponse = await request(`${baseUrl}/admin/event/${event.id}/send-invite`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        cookie
+      },
+      body: new URLSearchParams({ participant_id: String(participantId) }),
+      redirect: 'manual'
+    });
+    assert.equal(sendResponse.status, 302);
+    assert.equal(sendResponse.headers.get('location'), `/admin/event/${event.id}/invite-status`);
+
+    const pageResponse = await request(`${baseUrl}/admin/event/${event.id}/invite-status`, {
+      headers: { cookie }
+    });
+    return pageResponse.text();
+  }
+
+  let body = await sendAndReadFlash(acceptedParticipant.id);
+  assert.match(body, /Invite accepted by provider for single-accepted@example\.com \(Single Accepted\)\./);
+  assert.doesNotMatch(body, /Invite sent to single-accepted@example\.com/);
+
+  body = await sendAndReadFlash(unknownParticipant.id);
+  assert.match(body, /Invite outcome unknown for single-unknown@example\.com \(Single Unknown\) — check Invite Delivery before resending\./);
+
+  body = await sendAndReadFlash(failedParticipant.id);
+  assert.match(body, /Invite failed for single-failed@example\.com \(Single Failed\)/);
+  assert.equal(sentRsvpInvites.length, 1);
+});
+
+test('quick send selected invites distinguishes accepted from outcome unknown', async () => {
+  const acceptedParticipant = insertParticipant({
+    name: 'Quick Accepted',
+    email: 'quick-accepted@example.com',
+    rsvp_token: 'quick-accepted-token'
+  });
+  const unknownParticipant = insertParticipant({
+    name: 'Quick Unknown',
+    email: 'quick-unknown@example.com',
+    rsvp_token: 'quick-unknown-token'
+  });
+  const event = insertEvent({
+    title: 'Quick Unknown Event',
+    event_date: '2999-04-15'
+  });
+  inviteSendOutcomes.set('quick-unknown@example.com', 'ambiguous-blocked');
+  const cookie = await signInAsAdmin();
+
+  const response = await request(`${baseUrl}/admin/event/${event.id}/send-selected-invites`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      cookie
+    },
+    body: (() => {
+      const form = new URLSearchParams();
+      form.append('participant_ids', String(acceptedParticipant.id));
+      form.append('participant_ids', String(unknownParticipant.id));
+      return form;
+    })(),
+    redirect: 'manual'
+  });
+
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get('location'), `/admin/event/${event.id}/edit#quick-invite`);
+  assert.equal(sentRsvpInvites.length, 1);
+
+  const pageResponse = await request(`${baseUrl}/admin/event/${event.id}/edit`, {
+    headers: { cookie }
+  });
+  const body = await pageResponse.text();
+  assert.match(body, /Invite accepted by provider for Quick Accepted\./);
+  assert.match(body, /Outcome unknown for Quick Unknown — check Invite Delivery before resending\./);
+  assert.doesNotMatch(body, /delivered/);
 });
 
 test('admin can send a single live invite from the invite delivery page', async () => {
