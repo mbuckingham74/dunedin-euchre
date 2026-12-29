@@ -31,6 +31,13 @@
         <strong>Previewing now:</strong> <%= getEventTitle(event) %> on <%= formatEventDate(event.event_date) %> at <%= formatTime(event.start_time) %>.
       </div>
 
+      <% if (!isEventPublished(event) && !isTestEvent(event)) { %>
+        <div class="dashboard-note" style="margin-bottom:1rem;">
+          <span class="notes-label">Game page</span>
+          <p class="notes-text">Sending invites automatically publishes the game page for invited guests.</p>
+        </div>
+      <% } %>
+
       <div id="reminder" class="dashboard-note admin-anchor-section" style="margin-bottom:1rem;">
         <span class="notes-label">Reminder email</span>
         <p class="notes-text">
