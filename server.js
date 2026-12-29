@@ -1,6 +1,6 @@
 'use strict';
 
-require('dotenv').config();
+require('dotenv').config({ quiet: true });
 const express = require('express');
 const session = require('express-session');
 const helmet = require('helmet');
@@ -83,7 +83,6 @@ app.use(helmet({
       fontSrc: ["'self'"],
       objectSrc: ["'none'"],
       upgradeInsecureRequests: process.env.NODE_ENV === 'production' ? [] : null,
-      blockAllMixedContent: process.env.NODE_ENV === 'production' ? [] : null,
     },
   },
   frameguard: { action: 'deny' },
@@ -104,6 +103,14 @@ app.locals.assetPath = function buildAssetPath(assetPath) {
 // ── Body parsing ─────────────────────────────────────────────
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
+// Express 5 leaves req.body undefined when no body parser matches a request;
+// default it to an empty object so handlers safely inspect req.body fields.
+app.use((req, _res, next) => {
+  if (req.body === undefined) {
+    req.body = {};
+  }
+  next();
+});
 
 // ── Static files (versioned but mutable asset URLs) ───────────
 app.use(express.static(path.join(__dirname, 'public'), {
