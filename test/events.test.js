@@ -35,7 +35,7 @@ test('buildMonthlyEventHistory keeps tonight in upcoming and generates 12 schedu
   assert.equal(history.upcomingEntries[11].dateKey, '2027-02-27');
 });
 
-test('buildMonthlyEventHistory shows missing scheduled months and moves past-today schedules forward', () => {
+test('buildMonthlyEventHistory shows empty scheduled months and moves past-today schedules forward', () => {
   const history = buildMonthlyEventHistory([
     { id: 1, event_date: '2026-01-24', title: 'January Euchre' },
     { id: 2, event_date: '2026-03-28', title: 'March Euchre' }
@@ -56,6 +56,77 @@ test('buildMonthlyEventHistory shows missing scheduled months and moves past-tod
     history.upcomingEntries.map(entry => entry.dateKey),
     ['2026-04-25', '2026-05-23']
   );
+});
+
+test('buildMonthlyEventHistory reconciles every non-test game by its actual date (UX-08)', () => {
+  const history = buildMonthlyEventHistory([
+    { id: 1, event_date: '2026-02-15', title: 'Past Sunday Game' },
+    { id: 2, event_date: '2026-04-25', title: 'Upcoming Ordinary Saturday Game' },
+    { id: 3, event_date: '2026-05-24', title: 'Upcoming Sunday Game' },
+    { id: 4, event_date: '2026-06-27', title: 'Shared Saturday Game A' },
+    { id: 5, event_date: '2026-06-27', title: 'Shared Saturday Game B' },
+    { id: 6, event_date: '2026-06-27', title: '[TEST] Hidden Test Game' }
+  ], {
+    referenceDate: '2026-03-28',
+    monthsAhead: 3
+  });
+
+  // Every real non-test game appears exactly once; the [TEST] game never does.
+  const flattenedIds = history.entries.flatMap(entry => entry.events.map(event => event.id));
+  assert.deepEqual([...flattenedIds].sort(), [1, 2, 3, 4, 5]);
+  assert.deepEqual(
+    [...history.pastEntries, ...history.upcomingEntries].flatMap(entry => entry.events.map(event => event.id)).sort(),
+    [1, 2, 3, 4, 5]
+  );
+
+  // Entries stay in chronological order by actual / suggested date.
+  const dateKeys = history.entries.map(entry => entry.dateKey);
+  assert.deepEqual(dateKeys, [...dateKeys].sort());
+
+  // Past: the off-pattern Sunday booking, then the empty fourth-Saturday
+  // slot for that month (2026-02-28) as a suggested gap with no event.
+  assert.deepEqual(
+    history.pastEntries.map(entry => ({
+      dateKey: entry.dateKey,
+      hasEvent: entry.hasEvent,
+      isSuggestedSlot: entry.isSuggestedSlot
+    })),
+    [
+      { dateKey: '2026-02-15', hasEvent: true, isSuggestedSlot: false },
+      { dateKey: '2026-02-28', hasEvent: false, isSuggestedSlot: true }
+    ]
+  );
+
+  // Upcoming: suggested slots for Mar-May (monthsAhead: 3), with the
+  // ordinary April game merged into its slot, the May Sunday booking shown
+  // in addition to May's empty suggested Saturday, and the June shared
+  // Saturday included even though it falls beyond the suggested window.
+  assert.deepEqual(
+    history.upcomingEntries.map(entry => entry.dateKey),
+    ['2026-03-28', '2026-04-25', '2026-05-23', '2026-05-24', '2026-06-27']
+  );
+
+  const byDateKey = new Map(history.entries.map(entry => [entry.dateKey, entry]));
+
+  const ordinary = byDateKey.get('2026-04-25');
+  assert.equal(ordinary.hasEvent, true);
+  assert.equal(ordinary.isSuggestedSlot, false);
+  assert.deepEqual(ordinary.events.map(event => event.id), [2]);
+
+  const suggestedMay = byDateKey.get('2026-05-23');
+  assert.equal(suggestedMay.hasEvent, false);
+  assert.equal(suggestedMay.isSuggestedSlot, true);
+  assert.equal(suggestedMay.primaryEvent, null);
+
+  const sunday = byDateKey.get('2026-05-24');
+  assert.equal(sunday.hasEvent, true);
+  assert.equal(sunday.isSuggestedSlot, false);
+  assert.deepEqual(sunday.events.map(event => event.id), [3]);
+
+  const shared = byDateKey.get('2026-06-27');
+  assert.equal(shared.hasEvent, true);
+  assert.deepEqual(shared.events.map(event => event.id), [4, 5]);
+  assert.equal(shared.primaryEvent.id, 4);
 });
 
 test('hasEventStarted compares event start times in the configured timezone', () => {

@@ -45,10 +45,19 @@ function normalizeReferenceDate(referenceDate) {
   return new Date(fallback.getFullYear(), fallback.getMonth(), fallback.getDate(), 12);
 }
 
+const TEST_EVENT_PREFIX = '[TEST]';
+
+function isTestEvent(event) {
+  return Boolean(
+    event &&
+    String(event.title || '').trim().toUpperCase().startsWith(TEST_EVENT_PREFIX)
+  );
+}
+
 function buildMonthlyEventHistory(events, options = {}) {
   const normalizedEvents = Array.isArray(events)
     ? events
-      .filter(event => event && event.event_date)
+      .filter(event => event && event.event_date && !isTestEvent(event))
       .slice()
       .sort((left, right) => (
         left.event_date.localeCompare(right.event_date) ||
@@ -86,29 +95,60 @@ function buildMonthlyEventHistory(events, options = {}) {
     eventsByDate.get(event.event_date).push(event);
   }
 
-  const entries = [];
-  for (let cursor = startMonth; cursor <= endMonth; cursor = addMonths(cursor, 1)) {
-    const date = getFourthSaturdayDate(cursor.getFullYear(), cursor.getMonth());
-    const dateKey = formatDateKey(date);
-    const scheduledEvents = eventsByDate.get(dateKey) || [];
+  // Reconcile by actual event_date: every booked game gets an entry on
+  // its real date (grouping multiple games that share a date), and the
+  // recurring fourth-Saturday slots remain as suggested entries only
+  // where no game is booked on that exact date. A month can therefore
+  // show both an off-pattern booking and its empty suggested slot.
+  const entriesByDate = new Map();
 
-    entries.push({
+  function buildEntry(dateKey, date, entryEvents, isSuggestedSlot) {
+    return {
       date,
       dateKey,
       formattedDate: formatEventDate(dateKey),
-      hasEvent: scheduledEvents.length > 0,
+      hasEvent: entryEvents.length > 0,
       isPast: dateKey < todayKey,
       isToday: dateKey === todayKey,
       isUpcoming: dateKey >= todayKey,
-      events: scheduledEvents,
-      primaryEvent: scheduledEvents[0] || null
-    });
+      events: entryEvents,
+      primaryEvent: entryEvents[0] || null,
+      isSuggested: isSuggestedSlot,
+      isSuggestedSlot,
+      isActualEvent: entryEvents.length > 0,
+      kind: isSuggestedSlot ? 'suggested' : 'booked',
+      entryKind: isSuggestedSlot ? 'suggested' : 'booked'
+    };
   }
+
+  for (const [dateKey, bookedEvents] of eventsByDate) {
+    entriesByDate.set(dateKey, buildEntry(
+      dateKey,
+      parseDateString(dateKey),
+      bookedEvents,
+      false
+    ));
+  }
+
+  for (let cursor = startMonth; cursor <= endMonth; cursor = addMonths(cursor, 1)) {
+    const date = getFourthSaturdayDate(cursor.getFullYear(), cursor.getMonth());
+    const dateKey = formatDateKey(date);
+
+    if (!entriesByDate.has(dateKey)) {
+      entriesByDate.set(dateKey, buildEntry(dateKey, date, [], true));
+    }
+  }
+
+  const entries = [...entriesByDate.values()]
+    .sort((left, right) => left.dateKey.localeCompare(right.dateKey));
 
   return {
     entries,
     pastEntries: entries.filter(entry => entry.isPast),
     upcomingEntries: entries.filter(entry => entry.isUpcoming),
+    bookedEntries: entries.filter(entry => entry.hasEvent),
+    actualEntries: entries.filter(entry => entry.hasEvent),
+    suggestedEntries: entries.filter(entry => entry.isSuggestedSlot),
     todayKey,
     startDateKey: entries.length > 0 ? entries[0].dateKey : null,
     endDateKey: entries.length > 0 ? entries[entries.length - 1].dateKey : null
@@ -265,6 +305,7 @@ module.exports = {
   hasEventStarted,
   isEventPublished,
   isPublicRosterVisible,
+  isTestEvent,
   normalizePublicSlug,
   parsePublicSlugInput
 };

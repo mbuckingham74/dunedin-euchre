@@ -4158,6 +4158,116 @@ test('events admin page shows the recurring schedule and recorded events', async
   assert.doesNotMatch(body, /Create from dashboard/);
 });
 
+test('events schedule reconciles every non-test game by its actual date (UX-08)', async () => {
+  insertLocation({ name: 'Harbor Hall' });
+
+  const now = new Date();
+  const todayKey = [
+    now.getFullYear(),
+    String(now.getMonth() + 1).padStart(2, '0'),
+    String(now.getDate()).padStart(2, '0')
+  ].join('-');
+  const fourthSaturdayForOffset = offset => {
+    const month = new Date(now.getFullYear(), now.getMonth() + offset, 1);
+    return getFourthSaturdayDateKey(month.getFullYear(), month.getMonth());
+  };
+  const addDays = (dateKey, days) => {
+    const [year, month, day] = dateKey.split('-').map(Number);
+    const date = new Date(year, month - 1, day + days, 12);
+    return [
+      date.getFullYear(),
+      String(date.getMonth() + 1).padStart(2, '0'),
+      String(date.getDate()).padStart(2, '0')
+    ].join('-');
+  };
+
+  let upcomingOffset = 0;
+  while (fourthSaturdayForOffset(upcomingOffset) < todayKey) upcomingOffset += 1;
+
+  const ordinaryDate = fourthSaturdayForOffset(upcomingOffset);
+  const sundayMonthSaturday = fourthSaturdayForOffset(upcomingOffset + 1);
+  const sundayDate = addDays(sundayMonthSaturday, 1);
+  const sharedSaturday = fourthSaturdayForOffset(upcomingOffset + 2);
+  const pastGapDate = fourthSaturdayForOffset(upcomingOffset - 1);
+  const pastOffPatternDate = addDays(pastGapDate, -13);
+
+  insertEvent({ title: 'UX08 Upcoming Ordinary Game', event_date: ordinaryDate });
+  insertEvent({ title: 'UX08 Upcoming Sunday Game', event_date: sundayDate });
+  insertEvent({ title: 'UX08 Shared Saturday Game A', event_date: sharedSaturday });
+  insertEvent({ title: 'UX08 Shared Saturday Game B', event_date: sharedSaturday });
+  insertEvent({ title: 'UX08 Past Off Pattern Game', event_date: pastOffPatternDate });
+  insertEvent({ title: '[TEST] UX08 Hidden Test Game', event_date: sharedSaturday });
+
+  const cookie = await signInAsAdmin();
+  const response = await request(`${baseUrl}/admin/events`, {
+    headers: { cookie }
+  });
+  const body = await response.text();
+
+  assert.equal(response.status, 200);
+
+  const countOccurrences = needle => (
+    body.match(new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g')) || []
+  ).length;
+
+  // Every real non-test game appears exactly once; the [TEST] game is excluded.
+  for (const title of [
+    'UX08 Upcoming Ordinary Game',
+    'UX08 Upcoming Sunday Game',
+    'UX08 Shared Saturday Game A',
+    'UX08 Shared Saturday Game B',
+    'UX08 Past Off Pattern Game'
+  ]) {
+    assert.equal(countOccurrences(title), 1, `${title} should appear exactly once`);
+  }
+  assert.equal(countOccurrences('[TEST] UX08 Hidden Test Game'), 0);
+  assert.doesNotMatch(body, /\[TEST\] UX08/);
+
+  // Each game (and empty suggested slot) is anchored to its actual dateKey.
+  for (const dateKey of [
+    ordinaryDate,
+    sundayMonthSaturday,
+    sundayDate,
+    sharedSaturday,
+    pastGapDate,
+    pastOffPatternDate
+  ]) {
+    assert.ok(body.includes(`id="scheduled-${dateKey}"`), `missing scheduled entry for ${dateKey}`);
+  }
+
+  // Upcoming bookings sit in the upcoming section; the past booking in history.
+  const [upcomingSection, pastSection = ''] = body.split('Past Event History');
+  assert.match(upcomingSection, /UX08 Upcoming Ordinary Game/);
+  assert.match(upcomingSection, /UX08 Upcoming Sunday Game/);
+  assert.match(upcomingSection, /UX08 Shared Saturday Game A/);
+  assert.match(upcomingSection, /UX08 Shared Saturday Game B/);
+  assert.doesNotMatch(upcomingSection, /UX08 Past Off Pattern Game/);
+  assert.match(pastSection, /UX08 Past Off Pattern Game/);
+  assert.doesNotMatch(pastSection, /UX08 Upcoming Ordinary Game/);
+
+  // The Sunday month shows both its empty suggested Saturday and the booking.
+  const suggestedIndex = body.indexOf(`id="scheduled-${sundayMonthSaturday}"`);
+  const sundayIndex = body.indexOf(`id="scheduled-${sundayDate}"`);
+  assert.ok(suggestedIndex >= 0 && sundayIndex > suggestedIndex);
+  assert.match(body.slice(suggestedIndex, sundayIndex), /Suggested date \(no game booked\)/);
+  assert.match(body.slice(sundayIndex, sundayIndex + 2000), /UX08 Upcoming Sunday Game/);
+
+  // The empty suggested slot keeps its working UX-01 create modal wiring.
+  assert.ok(body.includes(`data-scheduled-create-open="${sundayMonthSaturday}"`));
+  assert.ok(body.includes(`data-scheduled-create-modal="${sundayMonthSaturday}"`));
+  assert.ok(body.includes(`data-scheduled-create-close="${sundayMonthSaturday}"`));
+
+  // Historical empties use neutral wording only.
+  assert.match(body, /No game recorded/);
+  assert.doesNotMatch(body, /Missing record/);
+  const pastGapIndex = body.indexOf(`id="scheduled-${pastGapDate}"`);
+  const pastOffPatternIndex = body.indexOf(`id="scheduled-${pastOffPatternDate}"`);
+  assert.ok(pastGapIndex >= 0 && pastOffPatternIndex > pastGapIndex);
+  assert.match(body.slice(pastGapIndex, pastOffPatternIndex), /No game recorded/);
+
+  assert.doesNotMatch(body, /\son[a-z]+\s*=/i);
+});
+
 test('dashboard defaults to the nearest upcoming production event', async () => {
   const aprilEvent = insertEvent({
     title: 'April Game',
