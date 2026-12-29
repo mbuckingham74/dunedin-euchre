@@ -1,32 +1,12 @@
 <% const selectedLocation = event && event.location_id
   ? locations.find(location => location.id === Number(event.location_id))
   : null; %>
+<% const formFieldErrors = (typeof fieldErrors !== 'undefined' && fieldErrors) ? fieldErrors : {}; %>
+<% const formIsCreate = (typeof isCreateForm !== 'undefined') ? Boolean(isCreateForm) : !event; %>
+<% const openLinkSettings = Boolean(formFieldErrors.public_slug); %>
+<% const hasLegacyLocation = !formIsCreate && event && !event.location_id && (event.location_name || event.location_address); %>
 
-<div class="form-group">
-  <label class="form-label">Event title</label>
-  <input
-    type="text"
-    name="title"
-    class="form-input"
-    required
-    placeholder="e.g. April Euchre Night"
-    value="<%= event ? event.title : 'Dunedin Euchre Night' %>"
-  >
-</div>
-
-<div class="form-group" style="margin-top:0.75rem;">
-  <label class="form-label">Public URL slug <span style="font-weight:400;color:var(--gray-500);">(optional)</span></label>
-  <input
-    type="text"
-    name="public_slug"
-    class="form-input"
-    placeholder="e.g. april-2026-euchre"
-    value="<%= event ? (event.public_slug || '') : '' %>"
-  >
-  <p style="margin:0.45rem 0 0;font-size:0.9rem;color:var(--gray-500);">If set, the published event page uses <code>/e/your-slug</code>. We normalize this to lowercase letters, numbers, and hyphens, and older slug links keep redirecting if you change it later.</p>
-</div>
-
-<div class="form-row" style="margin-top:0.75rem;">
+<div class="form-row">
   <div class="form-group">
     <label class="form-label">Date</label>
     <input
@@ -34,8 +14,11 @@
       name="event_date"
       class="form-input"
       required
-      value="<%= event ? event.event_date : '' %>"
+      value="<%= event ? (event.event_date || '') : '' %>"
     >
+    <% if (formFieldErrors.event_date) { %>
+      <p role="alert" class="form-field-error"><%= formFieldErrors.event_date %></p>
+    <% } %>
   </div>
   <div class="form-group">
     <label class="form-label">Saved location</label>
@@ -65,10 +48,13 @@
     <% } else { %>
       <p style="margin:0.45rem 0 0;font-size:0.9rem;color:var(--gray-500);">Manage venue addresses, photos, and map embeds on the <a href="/admin/locations">Locations page</a>.</p>
     <% } %>
+    <% if (formFieldErrors.location_id) { %>
+      <p role="alert" class="form-field-error"><%= formFieldErrors.location_id %></p>
+    <% } %>
   </div>
 </div>
 
-<% if (event && !event.location_id) { %>
+<% if (hasLegacyLocation) { %>
   <input type="hidden" name="location_name" value="<%= event.location_name || '' %>">
   <input type="hidden" name="location_address" value="<%= event.location_address || '' %>">
   <div class="location-legacy-note" style="margin-top:0.75rem;">
@@ -130,8 +116,11 @@
       name="start_time"
       class="form-input"
       required
-      value="<%= event ? event.start_time : '18:00' %>"
+      value="<%= event ? (event.start_time || '') : '18:00' %>"
     >
+    <% if (formFieldErrors.start_time) { %>
+      <p role="alert" class="form-field-error"><%= formFieldErrors.start_time %></p>
+    <% } %>
   </div>
   <div class="form-group">
     <label class="form-label">End time</label>
@@ -140,13 +129,31 @@
       name="end_time"
       class="form-input"
       required
-      value="<%= event ? event.end_time : '21:00' %>"
+      value="<%= event ? (event.end_time || '') : '21:00' %>"
     >
+    <% if (formFieldErrors.end_time) { %>
+      <p role="alert" class="form-field-error"><%= formFieldErrors.end_time %></p>
+    <% } %>
   </div>
 </div>
 
 <div class="form-group" style="margin-top:0.75rem;">
-  <label class="form-label">Event notes <span style="font-weight:400;color:var(--gray-500);">(optional)</span></label>
+  <label class="form-label">Title</label>
+  <input
+    type="text"
+    name="title"
+    class="form-input"
+    required
+    placeholder="e.g. April Euchre Night"
+    value="<%= event ? (event.title || '') : 'Dunedin Euchre Night' %>"
+  >
+  <% if (formFieldErrors.title) { %>
+    <p role="alert" class="form-field-error"><%= formFieldErrors.title %></p>
+  <% } %>
+</div>
+
+<div class="form-group" style="margin-top:0.75rem;">
+  <label class="form-label">Arrival / Guest notes <span style="font-weight:400;color:var(--gray-500);">(optional)</span></label>
   <textarea
     name="arrival_notes"
     class="form-input"
@@ -156,11 +163,33 @@
 
 <label class="form-checkbox" style="margin-top:1rem;">
   <input type="checkbox" name="show_public_roster" value="1" <%= event && Number(event.show_public_roster) ? 'checked' : '' %>>
-  <span>Show attendee names on the published event page</span>
+  <span>Show attendee names on the event page</span>
 </label>
-<p style="margin:0.45rem 0 0;font-size:0.9rem;color:var(--gray-500);">RSVP counts stay visible on the published event page. Names stay hidden unless you enable this.</p>
+<p class="form-help">Check to show attendee names on the event page. Leave unchecked to hide attendee names on the event page — RSVP counts stay visible either way.</p>
 
 <label class="form-checkbox" style="margin-top:1rem;">
   <input type="checkbox" name="is_published" value="1" <%= event && Number(event.is_published) ? 'checked' : '' %>>
   <span>Publish event page</span>
 </label>
+<p class="form-help">Publishing makes the event details page available to invited guests who opened their personal RSVP link, and to admins. It does not send email invitations, and uninvited visitors cannot open the event page.</p>
+<% if (formIsCreate) { %>
+  <p class="form-help">New future games start as drafts until you review and publish them.</p>
+<% } %>
+
+<details class="event-form-details" style="margin-top:1rem;" <%= openLinkSettings ? 'open' : '' %>>
+  <summary>Optional link settings</summary>
+  <div class="form-group" style="margin-top:0.75rem;">
+    <label class="form-label">Custom event-page link ending <span style="font-weight:400;color:var(--gray-500);">(optional)</span></label>
+    <input
+      type="text"
+      name="public_slug"
+      class="form-input"
+      placeholder="e.g. april-2026-euchre"
+      value="<%= event ? (event.public_slug || '') : '' %>"
+    >
+    <% if (formFieldErrors.public_slug) { %>
+      <p role="alert" class="form-field-error"><%= formFieldErrors.public_slug %></p>
+    <% } %>
+    <p class="form-help">Leave blank to use the standard event ID link. If set, the published event page uses <code>/e/your-slug</code>. We normalize this to lowercase letters, numbers, and hyphens, and older slug links keep redirecting if you change it later. A custom ending does not make the page public — only invited guests who opened their personal RSVP link (and admins) can open it, and uninvited visitors cannot.</p>
+  </div>
+</details>

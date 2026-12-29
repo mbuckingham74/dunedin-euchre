@@ -1387,6 +1387,22 @@ body.modal-open {
   align-items: flex-start;
   gap: 0.5rem;
 }
+.participant-event-banner {
+  margin-bottom: 1rem;
+  padding: 0.9rem 1rem;
+  border-radius: 10px;
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  background: rgba(251, 191, 36, 0.14);
+  color: var(--gray-700);
+  font-family: system-ui, sans-serif;
+}
+.participant-action-scope {
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--gray-500);
+}
 .admin-email-link {
   color: var(--blue);
   word-break: break-all;
@@ -1471,6 +1487,24 @@ input[type="file"].form-input { padding: 0.4rem; }
   margin: 0.45rem 0 0;
   font-size: 0.9rem;
   color: var(--gray-500);
+}
+.form-field-error {
+  margin: 0.45rem 0 0;
+  font-size: 0.9rem;
+  color: var(--danger-text);
+}
+.event-form-details {
+  border: 1px solid var(--gray-200);
+  border-radius: 6px;
+  padding: 0.75rem 1rem;
+  background: var(--surface);
+}
+.event-form-details summary {
+  cursor: pointer;
+  font-family: system-ui, sans-serif;
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--gray-700);
 }
 .party-member-group {
   min-width: min(420px, 100%);
