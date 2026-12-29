@@ -16,7 +16,7 @@
     <% if (flash) { %>
       <% const flashMessage = typeof flash === 'string' ? flash : flash.message; %>
       <% const flashTone = flash && flash.type === 'error' ? ' flash-msg-error' : ''; %>
-      <div class="flash-msg<%= flashTone %>"<%= flashTone ? ' role="alert"' : '' %>><%= flashMessage %></div>
+      <div class="flash-msg<%= flashTone %>"<% if (flashTone) { %> role="alert"<% } %>><%= flashMessage %></div>
     <% } %>
 
     <img src="/images/dunedin-logo-transparent.png" alt="Dunedin Euchre" class="dashboard-logo">
