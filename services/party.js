@@ -190,19 +190,98 @@ function expandRosterIndividuals(roster) {
   return expanded;
 }
 
+function getEntryPartySize(entry) {
+  if (!entry) return 0;
+  if (Array.isArray(entry.partyMembers)) return entry.partyMembers.length;
+  if (Number.isFinite(entry.partySize)) return entry.partySize;
+  return getParticipantPartyMembers(entry).length;
+}
+
 function getIndividualCounts(roster) {
+  const entries = Array.isArray(roster) ? roster : [];
   const counts = { yes: 0, maybe: 0, no: 0, pending: 0, invited: 0, responded: 0 };
 
-  for (const entry of Array.isArray(roster) ? roster : []) {
-    counts.yes += entry.attendeeNames.length;
-    counts.maybe += entry.maybeNames.length;
-    counts.no += entry.declinedNames.length;
-    counts.pending += entry.pendingNames.length;
-    counts.invited += entry.partySize;
+  for (const entry of entries) {
+    counts.yes += (entry.attendeeNames || []).length;
+    counts.maybe += (entry.maybeNames || []).length;
+    counts.no += (entry.declinedNames || []).length;
+    counts.pending += (entry.pendingNames || []).length;
+    counts.invited += getEntryPartySize(entry);
   }
 
   counts.responded = counts.invited - counts.pending;
+
+  // Address/household-level figures, kept alongside the person-level ones
+  // above: one roster entry is one email address. A single household reply
+  // can account for several people, so the two units must never be summed
+  // or labelled interchangeably.
+  counts.addresses = entries.length;
+  counts.addressesResponded = entries.filter(entry => Boolean(entry.status)).length;
+  counts.addressesPending = counts.addresses - counts.addressesResponded;
+  counts.people = counts.invited;
+  counts.totalPeople = counts.invited;
+  counts.totalAddresses = counts.addresses;
+  counts.peopleResponded = counts.responded;
+  counts.respondedAddresses = counts.addressesResponded;
   return counts;
+}
+
+function formatPeopleLabel(count) {
+  const normalized = Number(count) || 0;
+  return `${normalized} ${normalized === 1 ? 'person' : 'people'}`;
+}
+
+function formatAddressLabel(count) {
+  const normalized = Number(count) || 0;
+  return `${normalized} ${normalized === 1 ? 'address' : 'addresses'}`;
+}
+
+function formatAddressesAndPeople(addressCount, peopleCount) {
+  return `${formatAddressLabel(addressCount)} (${formatPeopleLabel(peopleCount)})`;
+}
+
+function formatAddressesRepresentingPeople(addressCount, peopleCount) {
+  const normalized = Number(addressCount) || 0;
+  return `${normalized} email address${normalized === 1 ? '' : 'es'} representing ${formatPeopleLabel(peopleCount)}`;
+}
+
+function getAudienceCounts(entries) {
+  const list = Array.isArray(entries) ? entries : [];
+  const addressCount = list.length;
+  const peopleCount = list.reduce((sum, entry) => sum + getEntryPartySize(entry), 0);
+  return {
+    addressCount,
+    peopleCount,
+    label: formatAddressesAndPeople(addressCount, peopleCount),
+    sentence: formatAddressesRepresentingPeople(addressCount, peopleCount)
+  };
+}
+
+function formatAddressReplySummary(counts) {
+  const source = counts || {};
+  const peopleResponded = Number.isFinite(source.peopleResponded)
+    ? source.peopleResponded
+    : (Number(source.yes || 0) + Number(source.maybe || 0) + Number(source.no || 0));
+  const addressesResponded = Number(
+    source.addressesResponded ?? source.respondedAddresses ?? 0
+  );
+  const addresses = Number(source.addresses ?? source.totalAddresses ?? 0);
+  return `${formatPeopleLabel(peopleResponded)} accounted for (${addressesResponded} of ${formatAddressLabel(addresses)} replied)`;
+}
+
+function formatPeopleSummary(counts) {
+  const source = counts || {};
+  const coming = Number(source.yes || 0);
+  const declined = Number(source.no || 0);
+  const maybe = Number(source.maybe || 0);
+  const noReply = Number(source.none ?? source.pending ?? 0);
+  const totalPeople = Number.isFinite(source.totalPeople)
+    ? source.totalPeople
+    : (coming + declined + maybe + noReply);
+  const addresses = Number(source.addresses ?? source.totalAddresses ?? 0);
+  return `${coming} coming, ${declined} declined, ${maybe} maybe, ${noReply} no reply — `
+    + `${formatPeopleLabel(totalPeople)} on today's active list (${formatAddressLabel(addresses)}). `
+    + `${formatAddressReplySummary(source)}.`;
 }
 
 function formatNameList(names) {
@@ -218,7 +297,15 @@ module.exports = {
   buildParticipantDisplayName,
   buildPartyResponseView,
   expandRosterIndividuals,
+  formatAddressLabel,
+  formatAddressReplySummary,
+  formatAddressesAndPeople,
+  formatAddressesRepresentingPeople,
   formatNameList,
+  formatPeopleLabel,
+  formatPeopleSummary,
+  getAudienceCounts,
+  getEntryPartySize,
   getIndividualCounts,
   getParticipantPartyMembers,
   getPartyMembersValidationError,

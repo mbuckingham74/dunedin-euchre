@@ -81,7 +81,7 @@
                 method="POST"
                 action="/admin/notifications/<%= notification.type %>/test"
                 data-notification-test-action
-                onsubmit="return confirm('Send this test email to the configured admin addresses only?')"
+                data-confirm="Send this test email to the configured admin addresses only?"
               >
                 <input type="hidden" name="_csrf" value="<%= _csrf %>">
                 <button
@@ -129,7 +129,7 @@
                 <form
                   method="POST"
                   action="/admin/notifications/reset-copy"
-                  onsubmit="return confirm('Restore the original wording for this email?')"
+                  data-confirm="Restore the original wording for this email?"
                 >
                   <input type="hidden" name="_csrf" value="<%= _csrf %>">
                   <input type="hidden" name="notification_type" value="<%= notification.type %>">

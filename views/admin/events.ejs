@@ -15,8 +15,11 @@
     <% const nextScheduledEntry = upcomingEntries[0] || null; %>
 
     <% if (flash) { %>
-      <div class="flash-msg"><%= flash %></div>
+      <% const flashMessage = typeof flash === 'string' ? flash : flash.message; %>
+      <% const flashTone = flash && flash.type === 'error' ? ' flash-msg-error' : ''; %>
+      <div class="flash-msg<%= flashTone %>"<% if (flashTone) { %> role="alert"<% } %>><%= flashMessage %></div>
     <% } %>
+    <% const scheduledCreateDraftValues = (typeof scheduledCreateDraft !== 'undefined' && scheduledCreateDraft) ? scheduledCreateDraft : null; %>
 
     <img src="/images/dunedin-logo-transparent.png" alt="Dunedin Euchre" class="dashboard-logo">
 
@@ -25,7 +28,8 @@
         <div class="admin-card-header-text">
           <h2 class="card-title">Recurring Event Schedule</h2>
           <p class="admin-card-copy">
-            Every event lands on the fourth Saturday of the month. Showing scheduled dates through
+            Booked games appear on their actual date. Empty fourth Saturdays stay visible as suggested
+            dates with no game booked. Showing scheduled dates through
             <strong><%= endDateKey ? formatEventDate(endDateKey) : 'the next year' %></strong>.
           </p>
         </div>
@@ -55,7 +59,7 @@
       <div class="card-header">
         <div class="admin-card-header-text">
           <h2 class="card-title">Upcoming Schedule</h2>
-          <p class="admin-card-copy">These are the next 12 scheduled event dates, including today if tonight's game has not happened yet.</p>
+          <p class="admin-card-copy">Booked games appear on their actual dates in chronological order, including today if tonight's game has not happened yet. Empty fourth Saturdays stay visible as suggested dates, so a month with an off-pattern game shows both the booking and its suggested slot.</p>
         </div>
       </div>
 
@@ -66,7 +70,7 @@
           <% upcomingEntries.forEach(function(entry) { %>
             <article class="admin-history-item" id="scheduled-<%= entry.dateKey %>">
               <div class="admin-history-date">
-                <span class="admin-history-date-label">Scheduled date</span>
+                <span class="admin-history-date-label"><%= entry.isSuggestedSlot ? 'Suggested date' : 'Event date' %></span>
                 <strong><%= entry.formattedDate %></strong>
                 <div class="admin-history-pill-row">
                   <% if (entry.isToday) { %>
@@ -75,11 +79,13 @@
                     <span class="status-pill pill-none">Upcoming</span>
                   <% } %>
                   <% if (entry.hasEvent && isEventPublished(entry.primaryEvent)) { %>
-                    <span class="status-pill <%= isEventPublished(entry.primaryEvent) ? 'pill-yes' : 'pill-none' %>">
+                    <span class="status-pill pill-yes">
                       Published
                     </span>
-                  <% } else if (!entry.hasEvent) { %>
-                    <span class="status-pill pill-none">Not created</span>
+                  <% } else if (entry.hasEvent) { %>
+                    <span class="status-pill pill-none">Game booked</span>
+                  <% } else { %>
+                    <span class="status-pill pill-none">Suggested date (no game booked)</span>
                   <% } %>
                 </div>
               </div>
@@ -104,13 +110,13 @@
                     </div>
                   <% }); %>
                 <% } else { %>
-                  <p class="admin-history-empty">No event record has been created for this scheduled date yet.</p>
+                  <p class="admin-history-empty">Suggested date (no game booked) — no event has been created for this date yet.</p>
                   <div class="admin-actions">
                     <% if (locations.length > 0) { %>
                       <button
                         type="button"
                         class="btn-sm btn-secondary"
-                        onclick="openScheduledCreateModal('<%= entry.dateKey %>')"
+                        data-scheduled-create-open="<%= entry.dateKey %>"
                       >
                         Create event
                       </button>
@@ -126,9 +132,9 @@
                       role="dialog"
                       aria-modal="true"
                       aria-labelledby="create-modal-title-<%= entry.dateKey %>"
-                      onclick="closeScheduledCreateModal('<%= entry.dateKey %>', event)"
+                      data-scheduled-create-modal="<%= entry.dateKey %>"
                     >
-                      <div class="modal-box scheduled-create-modal-box" onclick="event.stopPropagation()">
+                      <div class="modal-box scheduled-create-modal-box">
                         <div class="scheduled-create-modal-header">
                           <div class="admin-card-header-text">
                             <h3 id="create-modal-title-<%= entry.dateKey %>" class="card-title">Create Event</h3>
@@ -136,8 +142,10 @@
                           </div>
                         </div>
 
+                        <% const scheduledDraftForEntry = scheduledCreateDraftValues && scheduledCreateDraftValues.values && scheduledCreateDraftValues.values.event_date === entry.dateKey ? scheduledCreateDraftValues : null; %>
                         <form method="POST" action="/admin/event" class="scheduled-create-card scheduled-create-card-modal">
                         <input type="hidden" name="_csrf" value="<%= _csrf %>">
+                        <input type="hidden" name="return_to" value="events">
                         <input type="hidden" name="title" value="Dunedin Euchre Night">
                         <input type="hidden" name="public_slug" value="">
                         <input type="hidden" name="event_date" value="<%= entry.dateKey %>">
@@ -160,9 +168,12 @@
                             <select name="location_id" class="form-input" required data-scheduled-create-focus>
                               <option value="">Select a saved location</option>
                               <% locations.forEach(function(location) { %>
-                                <option value="<%= location.id %>"><%= location.name %></option>
+                                <option value="<%= location.id %>" <%= scheduledDraftForEntry && String(scheduledDraftForEntry.values.location_id) === String(location.id) ? 'selected' : '' %>><%= location.name %></option>
                               <% }); %>
                             </select>
+                            <% if (scheduledDraftForEntry && scheduledDraftForEntry.fieldErrors && scheduledDraftForEntry.fieldErrors.location_id) { %>
+                              <p role="alert" class="form-field-error"><%= scheduledDraftForEntry.fieldErrors.location_id %></p>
+                            <% } %>
                           </div>
                         </div>
 
@@ -173,17 +184,17 @@
                             class="form-input"
                             rows="4"
                             placeholder="e.g. Bring a snack to share or use the side entrance."
-                          ></textarea>
+                          ><%= scheduledDraftForEntry ? scheduledDraftForEntry.values.arrival_notes : '' %></textarea>
                         </div>
 
-                        <p class="scheduled-create-note">This quick-create form uses the standard 6:00 PM to 9:00 PM event window. You can change times, title, and publishing settings later from the dashboard if needed.</p>
+                        <p class="scheduled-create-note">This quick-create form uses the standard 6:00 PM to 9:00 PM event window. New future games start as drafts until you review and publish them. You can change times, title, and publishing settings later from the dashboard if needed. Publishing makes the event details page available to invited guests who opened their personal RSVP link (and admins) — it does not send email invitations, and uninvited visitors cannot open the event page.</p>
 
                         <div class="admin-actions" style="margin-top:0.85rem;">
                           <button type="submit" class="btn-sm btn-primary">Create Event</button>
                           <button
                             type="button"
                             class="btn-sm btn-secondary"
-                            onclick="closeScheduledCreateModal('<%= entry.dateKey %>')"
+                            data-scheduled-create-close="<%= entry.dateKey %>"
                           >
                             Cancel
                           </button>
@@ -204,7 +215,7 @@
       <div class="card-header">
         <div class="admin-card-header-text">
           <h2 class="card-title">Past Event History</h2>
-          <p class="admin-card-copy">Every scheduled fourth Saturday back to the first recorded event. Gaps stay visible so missing records are obvious.</p>
+          <p class="admin-card-copy">Booked games appear on their actual dates back to the first recorded event, most recent first. Empty fourth-Saturday suggestions stay visible as “No game recorded”.</p>
         </div>
       </div>
 
@@ -213,18 +224,20 @@
       <% } else { %>
         <div class="admin-history-list">
           <% pastEntries.slice().reverse().forEach(function(entry) { %>
-            <article class="admin-history-item admin-history-item-past">
+            <article class="admin-history-item admin-history-item-past" id="scheduled-<%= entry.dateKey %>">
               <div class="admin-history-date">
-                <span class="admin-history-date-label">Event date</span>
+                <span class="admin-history-date-label"><%= entry.isSuggestedSlot ? 'Suggested date' : 'Event date' %></span>
                 <strong><%= entry.formattedDate %></strong>
                 <div class="admin-history-pill-row">
                   <span class="status-pill pill-none">Past</span>
                   <% if (entry.hasEvent && isEventPublished(entry.primaryEvent)) { %>
-                    <span class="status-pill <%= isEventPublished(entry.primaryEvent) ? 'pill-yes' : 'pill-none' %>">
+                    <span class="status-pill pill-yes">
                       Published
                     </span>
-                  <% } else if (!entry.hasEvent) { %>
-                    <span class="status-pill pill-no">Missing record</span>
+                  <% } else if (entry.hasEvent) { %>
+                    <span class="status-pill pill-none">Game booked</span>
+                  <% } else { %>
+                    <span class="status-pill pill-none">No game recorded</span>
                   <% } %>
                 </div>
               </div>
@@ -249,7 +262,7 @@
                     </div>
                   <% }); %>
                 <% } else { %>
-                  <p class="admin-history-empty">No saved event was found for this regularly scheduled date.</p>
+                  <p class="admin-history-empty">No game recorded for this suggested date.</p>
                 <% } %>
               </div>
             </article>
@@ -261,77 +274,6 @@
   </div>
 </main>
 
-<script>
-function syncScheduledCreateBodyState() {
-  const anyOpen = Array.from(document.querySelectorAll('.scheduled-create-modal'))
-    .some(modal => modal.style.display !== 'none');
-
-  document.body.classList.toggle('modal-open', anyOpen);
-}
-
-function clearCreateDateParam() {
-  const url = new URL(window.location.href);
-  if (!url.searchParams.has('createDate')) return;
-
-  url.searchParams.delete('createDate');
-  const query = url.searchParams.toString();
-  const nextUrl = `${url.pathname}${query ? `?${query}` : ''}${url.hash}`;
-  window.history.replaceState({}, '', nextUrl);
-}
-
-function openScheduledCreateModal(dateKey) {
-  const modal = document.getElementById(`create-modal-${dateKey}`);
-  if (!modal) return;
-
-  document.querySelectorAll('.scheduled-create-modal').forEach(entry => {
-    entry.style.display = 'none';
-  });
-
-  modal.style.display = 'flex';
-  syncScheduledCreateBodyState();
-
-  const focusTarget = modal.querySelector('[data-scheduled-create-focus]');
-  if (focusTarget) {
-    focusTarget.focus();
-  }
-}
-
-function closeScheduledCreateModal(dateKey, event) {
-  const modal = document.getElementById(`create-modal-${dateKey}`);
-  if (!modal) return;
-
-  if (!event || event.target === modal) {
-    modal.style.display = 'none';
-    syncScheduledCreateBodyState();
-    clearCreateDateParam();
-  }
-}
-
-document.addEventListener('keydown', function(event) {
-  if (event.key !== 'Escape') return;
-
-  const openModal = Array.from(document.querySelectorAll('.scheduled-create-modal'))
-    .find(modal => modal.style.display !== 'none');
-
-  if (!openModal) return;
-
-  openModal.style.display = 'none';
-  syncScheduledCreateBodyState();
-  clearCreateDateParam();
-});
-
-syncScheduledCreateBodyState();
-
-const initiallyOpenModal = Array.from(document.querySelectorAll('.scheduled-create-modal'))
-  .find(modal => modal.style.display !== 'none');
-
-if (initiallyOpenModal) {
-  const focusTarget = initiallyOpenModal.querySelector('[data-scheduled-create-focus]');
-  if (focusTarget) {
-    focusTarget.focus();
-  }
-}
-</script>
 <script src="<%= assetPath('/js/admin.js') %>"></script>
 </body>
 </html>

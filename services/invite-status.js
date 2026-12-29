@@ -39,9 +39,14 @@ function getInviteDeliveryGroup(lastEvent, deliveryStatus = null) {
     'rejected',
     'unsubscribed',
     'canceled',
+    'cancelled',
     'failed'
   ].includes(normalizedEvent)) {
     return 'issue';
+  }
+
+  if (normalizedEvent === 'ambiguous' || normalizedEvent === 'sending') {
+    return 'unknown';
   }
 
   return 'pending';
@@ -71,8 +76,10 @@ async function searchSmtp2goActivity(filters, options = {}) {
   }
 
   const fetchImpl = getFetchImpl(options);
-  const baseUrl = String(
-    options.baseUrl || process.env.SMTP2GO_API_BASE_URL || SMTP2GO_API_BASE_URL
+  // `apiBaseUrl` is the SMTP2GO API base. A site `baseUrl` option must never
+  // override it (callers pass the website URL as `baseUrl` for link building).
+  const apiBaseUrl = String(
+    options.apiBaseUrl || process.env.SMTP2GO_API_BASE_URL || SMTP2GO_API_BASE_URL
   ).replace(/\/+$/, '');
   const requestOptions = {
     method: 'POST',
@@ -87,7 +94,7 @@ async function searchSmtp2goActivity(filters, options = {}) {
     requestOptions.signal = AbortSignal.timeout(timeoutMs);
   }
 
-  const response = await fetchImpl(`${baseUrl}/activity/search`, requestOptions);
+  const response = await fetchImpl(`${apiBaseUrl}/activity/search`, requestOptions);
   let body;
   try {
     body = await response.json();
@@ -178,7 +185,9 @@ async function getEventInviteDeliveryStatus(participants, event, options = {}) {
     return {
       available: true,
       checkedAt,
-      summary: { delivered: 0, pending: 0, issue: 0, missing: defaultStatuses.length },
+      lastRefreshedAt: checkedAt,
+      refreshFailed: false,
+      summary: { delivered: 0, pending: 0, issue: 0, unknown: 0, missing: defaultStatuses.length },
       statuses: defaultStatuses,
       error: null
     };
@@ -223,7 +232,7 @@ async function getEventInviteDeliveryStatus(participants, event, options = {}) {
     latestByRecipient.set(recipient, record);
   }
 
-  const summary = { delivered: 0, pending: 0, issue: 0, missing: 0 };
+  const summary = { delivered: 0, pending: 0, issue: 0, unknown: 0, missing: 0 };
   const statuses = roster.map(participant => {
     const record = latestByRecipient.get(normalizeEmail(participant.email)) || null;
     const group = record
@@ -234,6 +243,7 @@ async function getEventInviteDeliveryStatus(participants, event, options = {}) {
       Boolean(record),
       record && record.delivery_status
     );
+    if (!Object.prototype.hasOwnProperty.call(summary, group)) summary[group] = 0;
     summary[group] += 1;
 
     return {
@@ -250,6 +260,8 @@ async function getEventInviteDeliveryStatus(participants, event, options = {}) {
   return {
     available: true,
     checkedAt,
+    lastRefreshedAt: errorMessage ? null : checkedAt,
+    refreshFailed: Boolean(errorMessage),
     summary,
     statuses,
     error: errorMessage

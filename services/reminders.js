@@ -8,7 +8,6 @@ const { applyManagedLocation } = require('./locations');
 const REMINDER_KIND = 'day_before_9am_pacific';
 const REMINDER_TIME_ZONE = process.env.EVENT_REMINDER_TIMEZONE || 'America/New_York';
 const REMINDER_SEND_HOUR = parsePositiveInteger(process.env.EVENT_REMINDER_HOUR, 9);
-const DEFAULT_BASE_URL = process.env.BASE_URL || 'https://dunedin-euchre.com';
 const WORKER_POLL_MS = parsePositiveInteger(process.env.EVENT_REMINDER_POLL_MS, 60 * 1000);
 const WORKER_BATCH_SIZE = parsePositiveInteger(process.env.EVENT_REMINDER_BATCH_SIZE, 10);
 
@@ -116,7 +115,12 @@ function buildReminderSubject(event) {
 
 function getEligibleReminderRecipients(delivery, options = {}) {
   return delivery.statuses
-    .filter(status => status && status.emailId && (options.includeIssue || status.group !== 'issue'))
+    .filter(status => (
+      status
+      && status.emailId
+      && status.group !== 'unknown'
+      && (options.includeIssue || status.group !== 'issue')
+    ))
     .map(status => status.participant);
 }
 
@@ -132,11 +136,12 @@ async function scheduleEventReminder(event, participants, options = {}) {
     throw new Error('Reminder schedule must be in the future.');
   }
   const subject = options.subject || buildReminderSubject(event);
-  const baseUrl = options.baseUrl || DEFAULT_BASE_URL;
-  const delivery = options.delivery || await getEventInviteDeliveryStatus(roster, event, {
-    ...options,
-    baseUrl
-  });
+  // `baseUrl` is the website URL for building RSVP links only. Never forward
+  // it into the invite-status lookup, where an API base is expected: pass
+  // `apiBaseUrl` through only when explicitly configured.
+  const deliveryOptions = { ...options };
+  delete deliveryOptions.baseUrl;
+  const delivery = options.delivery || await getEventInviteDeliveryStatus(roster, event, deliveryOptions);
   const recipients = getEligibleReminderRecipients(delivery, options);
 
   if (recipients.length === 0) {

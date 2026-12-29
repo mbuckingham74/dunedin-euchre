@@ -10,6 +10,11 @@ const { v4: uuidv4 } = require('uuid');
 const db = require('../db/database');
 const { requireAdmin } = require('../middleware/auth');
 const {
+  hasValidCsrfToken,
+  sendCsrfForbidden,
+  validateCsrfToken
+} = require('../middleware/csrf');
+const {
   FROM,
   ROSTER_FROM,
   sendMagicLink,
@@ -49,7 +54,9 @@ const {
 const {
   buildMonthlyEventHistory,
   getArrivalNotes,
+  getEventStartLabel,
   getEventTitle,
+  hasEventStarted,
   isEventPublished,
   isPublicRosterVisible,
   parsePublicSlugInput
@@ -58,7 +65,11 @@ const { buildPublicEventPath, buildRsvpPath } = require('../services/links');
 const {
   buildParticipantDisplayName,
   buildPartyResponseView,
+  formatAddressReplySummary,
   formatNameList,
+  formatPeopleLabel,
+  formatPeopleSummary,
+  getAudienceCounts,
   getIndividualCounts,
   getParticipantPartyMembers,
   getPartyMembersValidationError,
@@ -356,10 +367,15 @@ function listEventsWithResponseStats() {
       const { counts } = getRosterWithCounts(event.id);
       return {
         ...event,
+        // yes/maybe/no and response_count are people counts.
         yes_count: counts.yes,
         maybe_count: counts.maybe,
         no_count: counts.no,
-        response_count: counts.yes + counts.maybe + counts.no
+        response_count: counts.peopleResponded,
+        people_count: counts.totalPeople,
+        address_count: counts.addresses,
+        addresses_responded: counts.addressesResponded,
+        people_responded: counts.peopleResponded
       };
     });
 }
@@ -411,6 +427,20 @@ function parseParticipantIdsInput(value) {
   return values.map(parseParticipantId).filter(Boolean);
 }
 
+// Participant forms carry the event the organizer was viewing so a
+// mutation can redirect straight back to that same event. Accept the
+// historic `selected_event_id`, the plain `event_id`/`eventId` names
+// used by newer forms, and a query-string eventId.
+function resolveSelectedEventId(req) {
+  const body = (req && req.body) || {};
+  const query = (req && req.query) || {};
+  return parseEventId(body.selected_event_id)
+    || parseEventId(body.event_id)
+    || parseEventId(body.eventId)
+    || parseEventId(query.eventId)
+    || parseEventId(query.event_id);
+}
+
 function normalizeEmail(email) {
   return (email || '').trim().toLowerCase();
 }
@@ -456,18 +486,161 @@ function normalizeEventInput(body) {
   };
 }
 
-function getEventValidationError(eventInput) {
-  if (!(
-    eventInput.title &&
-    eventInput.event_date &&
-    (eventInput.location_id || eventInput.location_name) &&
-    eventInput.start_time &&
-    eventInput.end_time
-  )) {
-    return 'Title, date, location, and start/end time are required.';
+const PUBLIC_SLUG_CONFLICT_MESSAGE = 'That custom event-page link ending is already in use, including any older redirected event links.';
+
+function isValidEventDateValue(value) {
+  const match = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(value || '');
+  if (!match) return false;
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const date = new Date(year, month - 1, day, 12);
+  return date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day;
+}
+
+function isValidEventTimeValue(value) {
+  return /^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/.test(value || '');
+}
+
+function getEventValidationDetails(eventInput) {
+  const fieldErrors = {};
+
+  if (!eventInput.title) fieldErrors.title = 'Title is required.';
+  if (!eventInput.event_date) fieldErrors.event_date = 'Date is required.';
+  if (!(eventInput.location_id || eventInput.location_name)) {
+    fieldErrors.location_id = 'Choose a saved location.';
+  }
+  if (!eventInput.start_time) fieldErrors.start_time = 'Start time is required.';
+  if (!eventInput.end_time) fieldErrors.end_time = 'End time is required.';
+
+  if (Object.keys(fieldErrors).length > 0) {
+    return {
+      message: 'Title, date, location, and start/end time are required.',
+      field: Object.keys(fieldErrors)[0],
+      fieldErrors
+    };
   }
 
-  return eventInput.public_slug_error || null;
+  if (!isValidEventDateValue(eventInput.event_date)) {
+    const message = 'Enter a valid date.';
+    return { message, field: 'event_date', fieldErrors: { event_date: message } };
+  }
+
+  if (!isValidEventTimeValue(eventInput.start_time)) {
+    const message = 'Enter a valid start time.';
+    return { message, field: 'start_time', fieldErrors: { start_time: message } };
+  }
+
+  if (!isValidEventTimeValue(eventInput.end_time)) {
+    const message = 'Enter a valid end time.';
+    return { message, field: 'end_time', fieldErrors: { end_time: message } };
+  }
+
+  if (eventInput.end_time <= eventInput.start_time) {
+    const message = 'End time must be after start time.';
+    return { message, field: 'end_time', fieldErrors: { end_time: message } };
+  }
+
+  if (eventInput.public_slug_error) {
+    return {
+      message: eventInput.public_slug_error,
+      field: 'public_slug',
+      fieldErrors: { public_slug: eventInput.public_slug_error }
+    };
+  }
+
+  return { message: null, field: null, fieldErrors };
+}
+
+function getEventValidationError(eventInput) {
+  return getEventValidationDetails(eventInput).message;
+}
+
+function getRawEventFormString(body, fieldName) {
+  const value = body ? body[fieldName] : '';
+  if (Array.isArray(value)) return value.length > 0 ? String(value[0]) : '';
+  return value === null || value === undefined ? '' : String(value);
+}
+
+// Capture the organizer's raw submitted values so a validation failure can
+// re-render the same form with every edit intact (PRG + session draft,
+// cleared on the render that consumes it). Raw values are used on purpose:
+// a 1-character attempted slug must come back exactly as typed, not as the
+// normalized (null) slug that failed validation.
+function buildEventFormDraftValues(body) {
+  return {
+    title: getRawEventFormString(body, 'title'),
+    public_slug: getRawEventFormString(body, 'public_slug'),
+    event_date: getRawEventFormString(body, 'event_date'),
+    location_id: getRawEventFormString(body, 'location_id'),
+    location_name: getRawEventFormString(body, 'location_name'),
+    location_address: getRawEventFormString(body, 'location_address'),
+    start_time: getRawEventFormString(body, 'start_time'),
+    end_time: getRawEventFormString(body, 'end_time'),
+    arrival_notes: getRawEventFormString(body, 'arrival_notes'),
+    is_published: body && body.is_published ? 1 : 0,
+    show_public_roster: body && body.show_public_roster ? 1 : 0
+  };
+}
+
+function storeEventFormDraft(req, draft) {
+  if (req.session) {
+    req.session.eventFormDraft = draft;
+    req.session.flash = { type: 'error', message: draft.error };
+  }
+}
+
+function failEventForm(req, res, options) {
+  const draft = {
+    kind: options.kind,
+    eventId: options.eventId || null,
+    values: buildEventFormDraftValues(req.body),
+    error: options.error,
+    fieldErrors: options.fieldErrors || {}
+  };
+  storeEventFormDraft(req, draft);
+  return res.redirect(options.redirectPath);
+}
+
+function takeEventFormDraft(req, kind, eventId = null) {
+  const draft = req.session && req.session.eventFormDraft;
+  if (!draft || draft.kind !== kind) return null;
+  if (eventId !== null && eventId !== undefined && Number(draft.eventId) !== Number(eventId)) {
+    return null;
+  }
+
+  delete req.session.eventFormDraft;
+  return draft;
+}
+
+function clearEventFormDraft(req) {
+  if (req.session) {
+    delete req.session.eventFormDraft;
+  }
+}
+
+// Overlay attempted values on the saved event (or a blank base for create)
+// so the re-rendered form shows exactly what the organizer typed. Saved
+// location name/address are only used as the legacy fallback when the
+// submitted form carried no location_name/address of its own.
+function buildEventFormDisplayEvent(existingEvent, draftValues) {
+  const base = existingEvent || {};
+  return {
+    ...base,
+    title: draftValues.title,
+    public_slug: draftValues.public_slug,
+    event_date: draftValues.event_date,
+    location_id: draftValues.location_id === '' ? null : draftValues.location_id,
+    location_name: draftValues.location_name || base.location_name || null,
+    location_address: draftValues.location_address || base.location_address || null,
+    start_time: draftValues.start_time,
+    end_time: draftValues.end_time,
+    arrival_notes: draftValues.arrival_notes,
+    notes: draftValues.arrival_notes,
+    is_published: draftValues.is_published,
+    show_public_roster: draftValues.show_public_roster
+  };
 }
 
 function getParticipantValidationError(participantInput) {
@@ -565,6 +738,44 @@ function cleanupUploadedFiles(files) {
   for (const filename of getUploadedFilenames(files)) {
     removeUploadedFile(filename);
   }
+}
+
+// Wrap locationUpload so multer errors (non-image file, >8MB, unexpected
+// field) flash and redirect instead of falling through to the 500 handler,
+// and any file multer managed to write before failing is removed.
+function handleLocationUpload(req, res, next) {
+  locationUpload(req, res, error => {
+    if (!error) {
+      return next();
+    }
+
+    cleanupUploadedFiles(req.files);
+    if (!hasValidCsrfToken(req)) {
+      return sendCsrfForbidden(req, res);
+    }
+    if (req.session) {
+      req.session.flash = error.code === 'LIMIT_FILE_SIZE'
+        ? 'That image is too large. Please choose an image under 8 MB.'
+        : error.message === 'Only image files are allowed.'
+          ? 'Only image files are allowed.'
+          : 'Unable to upload that file. Please try a different image.';
+    }
+    return res.redirect('/admin/locations');
+  });
+}
+
+// Server-level CSRF validation is deferred for these multipart routes
+// until multer has parsed req.body (see middleware/csrf.js). Run
+// validateCsrfToken immediately after locationUpload, before any DB
+// write or handler logic. The pre-check only exists so a failed token
+// can remove the just-uploaded file before the 403 is sent, leaving
+// zero orphan files and zero DB changes.
+function validateCsrfTokenAfterLocationUpload(req, res, next) {
+  if (!hasValidCsrfToken(req)) {
+    cleanupUploadedFiles(req.files);
+    return sendCsrfForbidden(req, res);
+  }
+  return validateCsrfToken(req, res, next);
 }
 
 function countUploadedFileReferences(filename, options = {}) {
@@ -696,11 +907,21 @@ function getRosterWithCounts(eventId) {
   `).all(eventId).map(buildPartyResponseView);
 
   const individualCounts = getIndividualCounts(roster);
+  // yes/no/maybe/none are people counts (one per household member).
+  // addresses/addressesResponded are household-address counts: one roster
+  // entry answered once, however many people it covers.
   const counts = {
     yes: individualCounts.yes,
     no: individualCounts.no,
     maybe: individualCounts.maybe,
-    none: individualCounts.pending
+    none: individualCounts.pending,
+    addresses: individualCounts.addresses,
+    addressesResponded: individualCounts.addressesResponded,
+    addressesPending: individualCounts.addressesPending,
+    totalPeople: individualCounts.totalPeople,
+    totalAddresses: individualCounts.totalAddresses,
+    peopleResponded: individualCounts.peopleResponded,
+    respondedAddresses: individualCounts.respondedAddresses
   };
 
   return { roster, counts };
@@ -843,6 +1064,25 @@ function buildInvitePreviewPath(eventId, participantId = null) {
   return `/admin/event/${eventId}/invite-preview${query}`;
 }
 
+function buildAdminPreviewPath(eventId, participantId) {
+  return `/admin/event/${eventId}/preview?participantId=${encodeURIComponent(participantId)}`;
+}
+
+function allowSameOriginFraming(res) {
+  res.set('X-Frame-Options', 'SAMEORIGIN');
+  const existingCsp = res.get('Content-Security-Policy');
+  if (existingCsp) {
+    const withoutFrameAncestors = existingCsp
+      .split(';')
+      .map(directive => directive.trim())
+      .filter(directive => directive && !/^frame-ancestors\s/i.test(directive))
+      .join('; ');
+    res.set('Content-Security-Policy', `${withoutFrameAncestors}; frame-ancestors 'self'`);
+  } else {
+    res.set('Content-Security-Policy', "frame-ancestors 'self'");
+  }
+}
+
 function buildInviteStatusPath(eventId) {
   return `/admin/event/${eventId}/invite-status`;
 }
@@ -901,7 +1141,30 @@ function getInviteStatusTone(group) {
   if (group === 'delivered') return 'pill-yes';
   if (group === 'issue') return 'pill-no';
   if (group === 'pending') return 'pill-maybe';
+  if (group === 'unknown') return 'pill-unknown';
   return 'pill-none';
+}
+
+function isAmbiguousInviteSendError(error) {
+  // SMTP2GO timeouts / transport errors / 5xx / incomplete responses set
+  // `ambiguous` (the provider may have accepted the send). A blocked
+  // duplicate throws `email_delivery_ambiguous_error` instead, which is
+  // likewise an uncertain outcome, not a confirmed rejection.
+  return Boolean(error && (error.ambiguous || error.name === 'email_delivery_ambiguous_error'));
+}
+
+function buildBulkInviteReceipt({ accepted = 0, unknown = 0, failed = 0 } = {}) {
+  const parts = [];
+  if (accepted > 0 || (unknown === 0 && failed === 0)) {
+    parts.push(`${accepted} accepted by provider`);
+  }
+  if (unknown > 0) {
+    parts.push(`${unknown} outcome unknown (check Invite Delivery before resending)`);
+  }
+  if (failed > 0) {
+    parts.push(`${failed} failed`);
+  }
+  return `Invites processed: ${parts.join(', ')}.`;
 }
 
 function getParticipantResponseTone(response) {
@@ -1157,6 +1420,11 @@ router.get('/dashboard', requireAdmin, (req, res) => {
     recentResponses = listRecentResponses(roster, { limit: 5 });
   }
 
+  const eventFormDraft = takeEventFormDraft(req, 'create');
+  const createFormEvent = eventFormDraft
+    ? buildEventFormDisplayEvent(null, eventFormDraft.values)
+    : null;
+
   const dashboardSchedule = buildMonthlyEventHistory(allEvents, { monthsAhead: 3 });
   const upcomingDashboardEntries = dashboardSchedule.upcomingEntries.slice(0, 3);
   const rosterPreview = inviteParticipants.slice(0, 5);
@@ -1172,6 +1440,12 @@ router.get('/dashboard', requireAdmin, (req, res) => {
     event,
     roster,
     counts,
+    // Today's active list as addresses + people, never as "invited" players:
+    // nobody has necessarily been sent an invite for this event yet.
+    activeAudience: getAudienceCounts(inviteParticipants),
+    formatAddressReplySummary,
+    formatPeopleLabel,
+    formatPeopleSummary,
     locations,
     inviteParticipants,
     rosterPreview,
@@ -1191,6 +1465,9 @@ router.get('/dashboard', requireAdmin, (req, res) => {
     buildPublicEventPath,
     buildEventEditPath,
     baseUrl: BASE_URL,
+    createFormEvent,
+    createFormFieldErrors: eventFormDraft ? eventFormDraft.fieldErrors : {},
+    createFormVisible: Boolean(eventFormDraft),
     flash: req.session.flash || null
   });
   delete req.session.flash;
@@ -1305,9 +1582,15 @@ router.get('/event/:id/edit', requireAdmin, (req, res) => {
   const { counts } = getRosterWithCounts(event.id);
   const publicSlugHistory = listEventPublicSlugs(event.id);
   const previousPublicSlugs = publicSlugHistory.filter(entry => !Number(entry.is_current));
+  const eventFormDraft = takeEventFormDraft(req, 'update', event.id);
+  const formEvent = eventFormDraft
+    ? buildEventFormDisplayEvent(event, eventFormDraft.values)
+    : event;
 
   res.render('admin/event-edit', {
     event,
+    formEvent,
+    eventFormFieldErrors: eventFormDraft ? eventFormDraft.fieldErrors : {},
     locations,
     inviteParticipants,
     counts,
@@ -1393,11 +1676,16 @@ router.post('/event/:id/quick-add-participant', requireAdmin, async (req, res) =
       participantId: participant.id,
       participantEmail: participant.email,
       participantStatus: creation.status,
-      inviteSent: true
+      inviteSent: true,
+      inviteOutcome: 'accepted',
+      inviteAccepted: true,
+      inviteUnknown: false,
+      inviteFailed: false
     }, req);
 
-    req.session.flash = `${participant.name} ${rosterActionLabel}, and the invite was sent.`;
+    req.session.flash = `${participant.name} ${rosterActionLabel}, and the invite was accepted by provider.`;
   } catch (error) {
+    const outcomeUnknown = isAmbiguousInviteSendError(error);
     console.error(`Failed to send quick invite to ${participant.email}:`, error.message);
 
     writeAuditLog('quick-add-participant', {
@@ -1406,12 +1694,18 @@ router.post('/event/:id/quick-add-participant', requireAdmin, async (req, res) =
       participantEmail: participant.email,
       participantStatus: creation.status,
       inviteSent: false,
+      inviteOutcome: outcomeUnknown ? 'unknown' : 'failed',
+      inviteAccepted: false,
+      inviteUnknown: outcomeUnknown,
+      inviteFailed: !outcomeUnknown,
       inviteError: error.message
     }, req);
 
     req.session.flash = {
       type: 'error',
-      message: `${participant.name} ${rosterActionLabel}, but the invite could not be sent right now.`
+      message: outcomeUnknown
+        ? `${participant.name} ${rosterActionLabel}, but the invite outcome is unknown — check Invite Delivery before resending.`
+        : `${participant.name} ${rosterActionLabel}, but the invite failed (the provider did not accept it).`
     };
   }
 
@@ -1442,6 +1736,7 @@ router.post('/event/:id/send-selected-invites', requireAdmin, async (req, res) =
   }
 
   const sentParticipants = [];
+  const unknownParticipants = [];
   const failedParticipants = [];
 
   for (const [index, participant] of participants.entries()) {
@@ -1454,7 +1749,11 @@ router.post('/event/:id/send-selected-invites', requireAdmin, async (req, res) =
       sentParticipants.push(participant);
     } catch (sendError) {
       console.error(`Failed to send quick invite to ${participant.email}:`, sendError.message);
-      failedParticipants.push(participant);
+      if (isAmbiguousInviteSendError(sendError)) {
+        unknownParticipants.push(participant);
+      } else {
+        failedParticipants.push(participant);
+      }
     }
   }
 
@@ -1462,33 +1761,42 @@ router.post('/event/:id/send-selected-invites', requireAdmin, async (req, res) =
     eventId: event.id,
     participantIds: participants.map(participant => participant.id),
     sentParticipantIds: sentParticipants.map(participant => participant.id),
-    failedParticipantIds: failedParticipants.map(participant => participant.id)
+    acceptedParticipantIds: sentParticipants.map(participant => participant.id),
+    unknownParticipantIds: unknownParticipants.map(participant => participant.id),
+    failedParticipantIds: failedParticipants.map(participant => participant.id),
+    sent: sentParticipants.length,
+    accepted: sentParticipants.length,
+    unknown: unknownParticipants.length,
+    failed: failedParticipants.length
   }, req);
 
-  if (failedParticipants.length === 0) {
+  const messageParts = [];
+  if (sentParticipants.length > 0) {
     const targetNames = buildInviteTargetMessage(sentParticipants);
-    req.session.flash = sentParticipants.length === 1
-      ? `Invite sent to ${targetNames}.`
-      : `Invites sent to ${targetNames}.`;
-    return res.redirect(redirectPath);
+    messageParts.push(sentParticipants.length === 1
+      ? `Invite accepted by provider for ${targetNames}.`
+      : `Invites accepted by provider for ${targetNames}.`);
+  }
+  if (unknownParticipants.length > 0) {
+    const targetNames = buildInviteTargetMessage(unknownParticipants);
+    messageParts.push(`Outcome unknown for ${targetNames} — check Invite Delivery before resending.`);
+  }
+  if (failedParticipants.length > 0) {
+    const targetNames = buildInviteTargetMessage(failedParticipants);
+    messageParts.push(failedParticipants.length === 1
+      ? `Invite failed for ${targetNames} (the provider did not accept it).`
+      : `Invites failed for ${targetNames} (the provider did not accept them).`);
   }
 
-  const failedNames = buildInviteTargetMessage(failedParticipants);
-  if (sentParticipants.length === 0) {
+  const receiptMessage = messageParts.join(' ');
+  if (unknownParticipants.length === 0 && failedParticipants.length === 0) {
+    req.session.flash = receiptMessage;
+  } else {
     req.session.flash = {
       type: 'error',
-      message: failedParticipants.length === 1
-        ? `Unable to send the invite to ${failedNames}.`
-        : `Unable to send invites to ${failedNames}.`
+      message: receiptMessage
     };
-    return res.redirect(redirectPath);
   }
-
-  const sentNames = buildInviteTargetMessage(sentParticipants);
-  req.session.flash = {
-    type: 'error',
-    message: `Invites sent to ${sentNames}. Unable to send to ${failedNames}.`
-  };
   return res.redirect(redirectPath);
 });
 
@@ -1553,7 +1861,10 @@ router.get('/locations', requireAdmin, (req, res) => {
 });
 
 // ── POST /admin/locations ───────────────────────────────────
-router.post('/locations', requireAdmin, locationUpload, (req, res) => {
+// requireAdmin runs before handleLocationUpload so unauthenticated
+// requests never write a file; CSRF is validated immediately after
+// multer parses the multipart body, before the handler/DB write.
+router.post('/locations', requireAdmin, handleLocationUpload, validateCsrfTokenAfterLocationUpload, (req, res) => {
   const locationInput = normalizeLocationInput(req.body);
   const uploadedLocationImage = getUploadedFilename(req.files, 'location_image');
   const validationError = getLocationValidationError(locationInput);
@@ -1598,7 +1909,7 @@ router.post('/locations', requireAdmin, locationUpload, (req, res) => {
 });
 
 // ── POST /admin/locations/:id/update ────────────────────────
-router.post('/locations/:id/update', requireAdmin, locationUpload, (req, res) => {
+router.post('/locations/:id/update', requireAdmin, handleLocationUpload, validateCsrfTokenAfterLocationUpload, (req, res) => {
   const existing = getLocationById(req.params.id);
   if (!existing) {
     cleanupUploadedFiles(req.files);
@@ -1675,11 +1986,15 @@ router.post('/locations/:id/delete', requireAdmin, (req, res) => {
 
 // ── GET /admin/roster ────────────────────────────────────────
 router.get('/roster', requireAdmin, (req, res) => {
+  const inviteParticipants = listActiveParticipants().map(participant => ({
+    ...participant,
+    partyMembers: getParticipantPartyMembers(participant)
+  }));
+
   res.render('admin/roster', {
-    inviteParticipants: listActiveParticipants().map(participant => ({
-      ...participant,
-      partyMembers: getParticipantPartyMembers(participant)
-    }))
+    inviteParticipants,
+    activeAudience: getAudienceCounts(inviteParticipants),
+    formatPeopleLabel
   });
 });
 
@@ -1694,21 +2009,29 @@ router.post('/event', requireAdmin, (req, res) => {
     };
   }
   const returnToEvents = shouldReturnToEvents(req.body);
+  const draftKind = returnToEvents ? 'events-create' : 'create';
+  const failureRedirect = returnToEvents
+    ? buildEventsCreateRedirect(eventInput.event_date)
+    : '/admin/dashboard';
 
-  const validationError = getEventValidationError(eventInput);
-  if (validationError) {
-    req.session.flash = validationError;
-    return res.redirect(returnToEvents
-      ? buildEventsCreateRedirect(eventInput.event_date)
-      : '/admin/dashboard');
+  const validation = getEventValidationDetails(eventInput);
+  if (validation.message) {
+    return failEventForm(req, res, {
+      kind: draftKind,
+      error: validation.message,
+      fieldErrors: validation.fieldErrors,
+      redirectPath: failureRedirect
+    });
   }
 
   const locationDetails = resolveEventLocationDetails(eventInput);
   if (locationDetails.error) {
-    req.session.flash = locationDetails.error;
-    return res.redirect(returnToEvents
-      ? buildEventsCreateRedirect(eventInput.event_date)
-      : '/admin/dashboard');
+    return failEventForm(req, res, {
+      kind: draftKind,
+      error: locationDetails.error,
+      fieldErrors: { location_id: locationDetails.error },
+      redirectPath: failureRedirect
+    });
   }
 
   try {
@@ -1756,6 +2079,7 @@ router.post('/event', requireAdmin, (req, res) => {
       return created;
     })();
 
+    clearEventFormDraft(req);
     req.session.flash = forcedFutureDraft
       ? 'Event created as a draft. Future-dated events can be published later from the dashboard.'
       : 'Event created successfully.';
@@ -1764,10 +2088,12 @@ router.post('/event', requireAdmin, (req, res) => {
       : buildDashboardRedirect(result.lastInsertRowid));
   } catch (error) {
     if (isPublicSlugConflictError(error) || isPublicSlugUniqueConstraint(error)) {
-      req.session.flash = 'That public URL slug is already in use, including any older redirected event links.';
-      return res.redirect(returnToEvents
-        ? buildEventsCreateRedirect(eventInput.event_date)
-        : '/admin/dashboard');
+      return failEventForm(req, res, {
+        kind: draftKind,
+          error: PUBLIC_SLUG_CONFLICT_MESSAGE,
+        fieldErrors: { public_slug: PUBLIC_SLUG_CONFLICT_MESSAGE },
+        redirectPath: failureRedirect
+      });
     }
     throw error;
   }
@@ -1782,16 +2108,26 @@ router.post('/event/:id/update', requireAdmin, (req, res) => {
 
   const nextAction = String(req.body.next_action || '').trim().toLowerCase();
   const eventInput = normalizeEventInput(req.body);
-  const validationError = getEventValidationError(eventInput);
-  if (validationError) {
-    req.session.flash = validationError;
-    return res.redirect(buildEventEditPath(existing.id));
+  const validation = getEventValidationDetails(eventInput);
+  if (validation.message) {
+    return failEventForm(req, res, {
+      kind: 'update',
+      eventId: existing.id,
+      error: validation.message,
+      fieldErrors: validation.fieldErrors,
+      redirectPath: buildEventEditPath(existing.id)
+    });
   }
 
   const locationDetails = resolveEventLocationDetails(eventInput, existing);
   if (locationDetails.error) {
-    req.session.flash = locationDetails.error;
-    return res.redirect(buildEventEditPath(existing.id));
+    return failEventForm(req, res, {
+      kind: 'update',
+      eventId: existing.id,
+      error: locationDetails.error,
+      fieldErrors: { location_id: locationDetails.error },
+      redirectPath: buildEventEditPath(existing.id)
+    });
   }
 
   try {
@@ -1837,11 +2173,18 @@ router.post('/event/:id/update', requireAdmin, (req, res) => {
     })();
   } catch (error) {
     if (isPublicSlugConflictError(error) || isPublicSlugUniqueConstraint(error)) {
-      req.session.flash = 'That public URL slug is already in use, including any older redirected event links.';
-      return res.redirect(buildEventEditPath(existing.id));
+      return failEventForm(req, res, {
+        kind: 'update',
+        eventId: existing.id,
+          error: PUBLIC_SLUG_CONFLICT_MESSAGE,
+        fieldErrors: { public_slug: PUBLIC_SLUG_CONFLICT_MESSAGE },
+        redirectPath: buildEventEditPath(existing.id)
+      });
     }
     throw error;
   }
+
+  clearEventFormDraft(req);
 
   if (nextAction === 'preview') {
     req.session.flash = 'Event updated. Review the invite preview before sending.';
@@ -1877,19 +2220,32 @@ router.post('/event/:id/delete', requireAdmin, (req, res) => {
 
 // ── GET /admin/participants ───────────────────────────────────
 router.get('/participants', requireAdmin, (req, res) => {
-  const requestedEventId = parseEventId(req.query.eventId);
+  const rawRequestedEventId = req.query.eventId !== undefined
+    ? req.query.eventId
+    : req.query.event_id;
+  const hasExplicitEventId = rawRequestedEventId !== undefined
+    && rawRequestedEventId !== null
+    && String(rawRequestedEventId).trim() !== '';
+  const requestedEventId = parseEventId(rawRequestedEventId);
   const allEvents = getDashboardEventOptions(listProductionEvents());
   const requestedRawEvent = requestedEventId ? getEventById(requestedEventId) : null;
   if (requestedRawEvent && isTestEvent(requestedRawEvent)) {
     return res.redirect(buildTestingRedirect(requestedRawEvent.id));
   }
+
+  // An explicit eventId must never silently fall back to another event:
+  // RSVP edits made against the wrong game are hard to spot afterwards.
+  if (hasExplicitEventId && (!requestedEventId || !requestedRawEvent)) {
+    return res.status(404).send(
+      '<h1 style="font-family:sans-serif;padding:2rem">Event not found.</h1>'
+      + '<p style="font-family:sans-serif;padding:0 2rem">The requested event could not be found, so no event was selected. '
+      + '<a href="/admin/participants">Open participants for the earliest upcoming event</a> or pick an event from the dashboard.</p>'
+    );
+  }
+
   const selectedEvent = requestedEventId
     ? requestedRawEvent
     : (allEvents[0] || null);
-
-  if (requestedEventId && !selectedEvent) {
-    return res.status(404).send('<h1 style="font-family:sans-serif;padding:2rem">Event not found.</h1>');
-  }
 
   const activeParticipantsForEvent = selectedEvent
     ? listActiveParticipantsForEvent(selectedEvent.id)
@@ -1909,10 +2265,15 @@ router.get('/participants', requireAdmin, (req, res) => {
 
   res.render('admin/participants', {
     participants,
+    activeAudience: getAudienceCounts(
+      participants.filter(participant => Number(participant.active))
+    ),
+    formatPeopleLabel,
     selectedEvent,
     allEvents,
     buildRsvpPath,
     buildPublicEventPath,
+    formatEventDate,
     formatResponseUpdatedAt,
     getEventTitle,
     getParticipantResponseDetail,
@@ -1929,7 +2290,7 @@ router.get('/participants', requireAdmin, (req, res) => {
 // ── POST /admin/participants ──────────────────────────────────
 router.post('/participants', requireAdmin, (req, res) => {
   const participantInput = normalizeParticipantInput(req.body);
-  const selectedEventId = parseEventId(req.body.selected_event_id);
+  const selectedEventId = resolveSelectedEventId(req);
 
   const validationError = getParticipantValidationError(participantInput);
   if (validationError) {
@@ -1952,7 +2313,7 @@ router.post('/participants', requireAdmin, (req, res) => {
 // ── POST /admin/participants/:id/update ───────────────────────
 router.post('/participants/:id/update', requireAdmin, (req, res) => {
   const participantInput = normalizeParticipantInput(req.body);
-  const selectedEventId = parseEventId(req.body.selected_event_id);
+  const selectedEventId = resolveSelectedEventId(req);
 
   const validationError = getParticipantValidationError(participantInput);
   if (validationError) {
@@ -1992,7 +2353,7 @@ router.post('/participants/:id/update', requireAdmin, (req, res) => {
 
 // ── POST /admin/participants/:id/delete ───────────────────────
 router.post('/participants/:id/delete', requireAdmin, (req, res) => {
-  const selectedEventId = parseEventId(req.body.selected_event_id);
+  const selectedEventId = resolveSelectedEventId(req);
   db.prepare('UPDATE participants SET active = 0 WHERE id = ?').run(req.params.id);
 
   writeAuditLog('delete-participant', { participantId: req.params.id }, req);
@@ -2001,9 +2362,27 @@ router.post('/participants/:id/delete', requireAdmin, (req, res) => {
   res.redirect(buildParticipantsRedirect(selectedEventId));
 });
 
+// ── POST /admin/participants/:id/reactivate ───────────────────
+router.post('/participants/:id/reactivate', requireAdmin, (req, res) => {
+  const selectedEventId = resolveSelectedEventId(req);
+  const participant = db.prepare('SELECT * FROM participants WHERE id = ?')
+    .get(parseParticipantId(req.params.id));
+  if (!participant) {
+    req.session.flash = { type: 'error', message: 'Participant not found.' };
+    return res.redirect(buildParticipantsRedirect(selectedEventId));
+  }
+
+  db.prepare('UPDATE participants SET active = 1 WHERE id = ?').run(participant.id);
+
+  writeAuditLog('reactivate-participant', { participantId: participant.id }, req);
+
+  req.session.flash = `${participant.name} reactivated for all events.`;
+  res.redirect(buildParticipantsRedirect(selectedEventId));
+});
+
 // ── POST /admin/participants/:id/permanent-delete ────────────
 router.post('/participants/:id/permanent-delete', requireAdmin, (req, res) => {
-  const selectedEventId = parseEventId(req.body.selected_event_id);
+  const selectedEventId = resolveSelectedEventId(req);
   const participant = db.prepare('SELECT * FROM participants WHERE id = ?')
     .get(parseParticipantId(req.params.id));
   if (!participant) {
@@ -2024,7 +2403,7 @@ router.post('/participants/:id/permanent-delete', requireAdmin, (req, res) => {
 
 // ── POST /admin/participants/:id/response ───────────────────
 router.post('/participants/:id/response', requireAdmin, (req, res) => {
-  const selectedEventId = parseEventId(req.body.selected_event_id);
+  const selectedEventId = resolveSelectedEventId(req);
   const redirectBase = buildParticipantsRedirect(selectedEventId);
   const redirectAnchor = `#participant-${req.params.id}`;
 
@@ -2214,6 +2593,9 @@ router.post('/testing/reset-event', requireAdmin, (req, res) => {
 });
 
 // ── GET /admin/event/:id/preview ────────────────────────────
+// Organizer preview renders the guest RSVP view directly in preview
+// mode behind admin auth. It never redirects to (or embeds) the live
+// guest RSVP URL, so preview interactions cannot overwrite real RSVPs.
 router.get('/event/:id/preview', requireAdmin, (req, res) => {
   const event = getEventById(req.params.id);
   if (!event) {
@@ -2225,7 +2607,37 @@ router.get('/event/:id/preview', requireAdmin, (req, res) => {
     return res.status(404).send('<h1 style="font-family:sans-serif;padding:2rem">Participant not found.</h1>');
   }
 
-  return res.redirect(buildRsvpPath(participant, event));
+  // The invite-preview page embeds this route in a same-origin iframe.
+  // Helmet's global frameguard (DENY) would block that framing in a real
+  // browser, so relax framing to SAMEORIGIN for this route only.
+  allowSameOriginFraming(res);
+  res.set({
+    'Cache-Control': 'private, no-store, max-age=0',
+    Pragma: 'no-cache',
+    'Referrer-Policy': 'no-referrer'
+  });
+
+  const { roster } = getRosterWithCounts(event.id);
+  const myResponse = roster.find(entry => entry.id === participant.id) || null;
+
+  return res.render('rsvp', {
+    participant,
+    event,
+    roster,
+    myResponse,
+    canEdit: !hasEventStarted(event),
+    eventStartLabel: getEventStartLabel(event),
+    participantPartyMembers: getParticipantPartyMembers(participant),
+    formatEventDate,
+    formatTime,
+    baseUrl: BASE_URL,
+    eventTitle: getEventTitle(event),
+    arrivalNotes: getArrivalNotes(event),
+    publicEventPath: isEventPublished(event) ? buildPublicEventPath(event) : null,
+    // Deliberately empty: preview HTML must not contain the live save URL.
+    rsvpPath: '',
+    previewMode: true
+  });
 });
 
 // ── GET /admin/event/:id/invite-preview ─────────────────────
@@ -2235,7 +2647,10 @@ router.get('/event/:id/invite-preview', requireAdmin, (req, res) => {
     return res.status(404).send('<h1 style="font-family:sans-serif;padding:2rem">Event not found.</h1>');
   }
 
-  const inviteParticipants = listActiveParticipants();
+  const inviteParticipants = listActiveParticipants().map(participant => ({
+    ...participant,
+    partyMembers: getParticipantPartyMembers(participant)
+  }));
   const previewParticipant = getInvitePreviewParticipant(inviteParticipants, req.query.participantId);
   if (!previewParticipant) {
     req.session.flash = 'Add at least one active invitee before previewing the RSVP page.';
@@ -2245,8 +2660,11 @@ router.get('/event/:id/invite-preview', requireAdmin, (req, res) => {
   res.render('admin/invite-preview', {
     event,
     inviteParticipants,
+    // Send audience in both units: one row is one email address, which may
+    // represent several people (e.g. "4 addresses (5 people)").
+    inviteAudience: getAudienceCounts(inviteParticipants),
     previewParticipant,
-    previewPath: buildRsvpPath(previewParticipant, event),
+    previewPath: buildAdminPreviewPath(event.id, previewParticipant.id),
     inviteStatusPath: buildInviteStatusPath(event.id),
     reminderSchedulePath: buildReminderSchedulePath(event.id),
     editEventPath: buildEventEditPath(event.id),
@@ -2270,20 +2688,38 @@ router.get('/event/:id/invite-status', requireAdmin, async (req, res, next) => {
     return res.status(404).send('<h1 style="font-family:sans-serif;padding:2rem">Event not found.</h1>');
   }
 
-  const inviteParticipants = listActiveParticipants();
+  const inviteParticipants = listActiveParticipants().map(participant => ({
+    ...participant,
+    partyMembers: getParticipantPartyMembers(participant)
+  }));
   if (inviteParticipants.length === 0) {
     req.session.flash = 'Add at least one active invitee before checking invite delivery.';
     return res.redirect(buildDashboardRedirect(event.id));
   }
 
   try {
-    const delivery = await getEventInviteDeliveryStatus(inviteParticipants, event, {
-      baseUrl: BASE_URL
-    });
+    // No site `baseUrl` here: the SMTP2GO API base is resolved from
+    // `apiBaseUrl` / `SMTP2GO_API_BASE_URL` inside invite-status.
+    const delivery = await getEventInviteDeliveryStatus(inviteParticipants, event);
+
+    // Delivery is tracked per email address; make sure each row carries
+    // how many people that address represents.
+    if (delivery && Array.isArray(delivery.statuses)) {
+      delivery.statuses = delivery.statuses.map(entry => ({
+        ...entry,
+        participant: {
+          ...entry.participant,
+          partyMembers: entry.participant.partyMembers
+            || getParticipantPartyMembers(entry.participant)
+        }
+      }));
+    }
 
     res.render('admin/invite-status', {
       event,
       delivery,
+      inviteAudience: getAudienceCounts(inviteParticipants),
+      formatPeopleLabel,
       dashboardPath: buildDashboardRedirect(event.id),
       editEventPath: buildEventEditPath(event.id),
       invitePreviewPath: buildInvitePreviewPath(event.id),
@@ -2312,7 +2748,8 @@ router.post('/event/:id/notify', requireAdmin, async (req, res) => {
     'SELECT * FROM participants WHERE active = 1'
   ).all();
 
-  let sent = 0;
+  let accepted = 0;
+  let unknown = 0;
   let failed = 0;
   for (const [index, participant] of participants.entries()) {
     if (index > 0) {
@@ -2321,17 +2758,30 @@ router.post('/event/:id/notify', requireAdmin, async (req, res) => {
 
     try {
       await sendRsvpInvite(participant, event);
-      sent++;
+      accepted++;
     } catch (err) {
       const statusCode = err && err.statusCode ? ` (status ${err.statusCode})` : '';
       console.error(`Failed to email ${participant.email}: ${err.message}${statusCode}`);
-      failed++;
+      if (isAmbiguousInviteSendError(err)) {
+        unknown++;
+      } else {
+        failed++;
+      }
     }
   }
 
-  req.session.flash = `Invites sent: ${sent} delivered${failed ? `, ${failed} failed` : ''}.`;
+  // `sent` is kept for backwards compatibility and mirrors `accepted`:
+  // provider acceptance is not confirmed delivery.
+  req.session.flash = buildBulkInviteReceipt({ accepted, unknown, failed });
 
-  writeAuditLog('send-invites', { eventId: event.id, eventTitle: event.title, sent, failed }, req);
+  writeAuditLog('send-invites', {
+    eventId: event.id,
+    eventTitle: event.title,
+    sent: accepted,
+    accepted,
+    unknown,
+    failed
+  }, req);
 
   res.redirect(buildDashboardRedirect(event.id));
 });
@@ -2350,10 +2800,9 @@ router.post('/event/:id/schedule-reminder', requireAdmin, async (req, res) => {
   }
 
   try {
-    const result = await scheduleEventReminder(event, participants, {
-      baseUrl: BASE_URL
-    });
-    req.session.flash = `Reminder queued for ${result.recipients.length} invitee${result.recipients.length === 1 ? '' : 's'} on ${formatReminderTimestamp(result.schedule.scheduledAt)}.`;
+    const result = await scheduleEventReminder(event, participants);
+    const reminderAudience = getAudienceCounts(result.recipients);
+    req.session.flash = `Reminder queued for ${reminderAudience.label} on ${formatReminderTimestamp(result.schedule.scheduledAt)}.`;
   } catch (error) {
     console.error('Failed to schedule reminder.', error.message);
     req.session.flash = `Unable to queue the reminder: ${error.message}`;
@@ -2377,12 +2826,36 @@ router.post('/event/:id/send-invite', requireAdmin, async (req, res) => {
 
   try {
     await sendRsvpInvite(participant, event);
-    req.session.flash = `Invite sent to ${participant.email} for ${participant.name}.`;
+    req.session.flash = `Invite accepted by provider for ${participant.email} (${participant.name}).`;
 
-    writeAuditLog('send-invite', { eventId: event.id, participantId: participant.id, email: participant.email }, req);
+    writeAuditLog('send-invite', {
+      eventId: event.id,
+      participantId: participant.id,
+      email: participant.email,
+      sent: true,
+      accepted: 1,
+      unknown: 0,
+      failed: 0,
+      inviteOutcome: 'accepted'
+    }, req);
   } catch (error) {
+    const outcomeUnknown = isAmbiguousInviteSendError(error);
     console.error('Failed to send invite.', error.message);
-    req.session.flash = `Unable to send invite to ${participant.email}.`;
+    req.session.flash = outcomeUnknown
+      ? `Invite outcome unknown for ${participant.email} (${participant.name}) — check Invite Delivery before resending.`
+      : `Invite failed for ${participant.email} (${participant.name}) — the provider did not accept it.`;
+
+    writeAuditLog('send-invite', {
+      eventId: event.id,
+      participantId: participant.id,
+      email: participant.email,
+      sent: false,
+      accepted: 0,
+      unknown: outcomeUnknown ? 1 : 0,
+      failed: outcomeUnknown ? 0 : 1,
+      inviteOutcome: outcomeUnknown ? 'unknown' : 'failed',
+      inviteError: error.message
+    }, req);
   }
 
   res.redirect(buildInviteStatusPath(event.id));
@@ -2416,12 +2889,36 @@ router.post('/event/:id/test-invite', requireAdmin, async (req, res) => {
       ...participant,
       email: testEmail
     }, event, { trackDelivery: false });
-    req.session.flash = `Test invite sent to ${testEmail} for ${participant.name}.`;
+    req.session.flash = `Test invite accepted by provider for ${testEmail} (${participant.name}).`;
 
-    writeAuditLog('send-test-invite', { eventId: event.id, participantId: participant.id, testEmail }, req);
+    writeAuditLog('send-test-invite', {
+      eventId: event.id,
+      participantId: participant.id,
+      testEmail,
+      sent: true,
+      accepted: 1,
+      unknown: 0,
+      failed: 0,
+      inviteOutcome: 'accepted'
+    }, req);
   } catch (error) {
+    const outcomeUnknown = isAmbiguousInviteSendError(error);
     console.error('Failed to send test invite.', error.message);
-    req.session.flash = `Unable to send test invite to ${testEmail}.`;
+    req.session.flash = outcomeUnknown
+      ? `Test invite outcome unknown for ${testEmail} (${participant.name}) — check Invite Delivery before resending.`
+      : `Test invite failed for ${testEmail} (${participant.name}) — the provider did not accept it.`;
+
+    writeAuditLog('send-test-invite', {
+      eventId: event.id,
+      participantId: participant.id,
+      testEmail,
+      sent: false,
+      accepted: 0,
+      unknown: outcomeUnknown ? 1 : 0,
+      failed: outcomeUnknown ? 0 : 1,
+      inviteOutcome: outcomeUnknown ? 'unknown' : 'failed',
+      inviteError: error.message
+    }, req);
   }
 
   res.redirect(redirectPath);
@@ -2467,10 +2964,12 @@ router.get('/events', requireAdmin, (req, res) => {
   const events = listEventsWithResponseStats().filter(event => !isTestEvent(event));
   const history = buildMonthlyEventHistory(events, { monthsAhead: 12 });
   const activeCreateDate = (req.query.createDate || '').trim() || null;
+  const scheduledCreateDraft = takeEventFormDraft(req, 'events-create');
 
   res.render('admin/events', {
     ...history,
     activeCreateDate,
+    scheduledCreateDraft,
     locations: listLocations(),
     formatEventDate,
     formatTime,

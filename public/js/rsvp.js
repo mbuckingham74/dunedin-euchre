@@ -21,6 +21,15 @@ const COMMENT_SAVE_DELAY_MS = 700;
 const CONFIRMATION_MODAL_DELAY_MS = 1600;
 const CONFIRMATION_THEMES = ['theme-yes', 'theme-no', 'theme-maybe'];
 const sameOriginFetch = window.fetch.bind(window);
+// Organizer preview (admin-only) must never save a real RSVP. Detection is
+// defense-in-depth: trust the inline PREVIEW_MODE flag and the template's
+// data-preview-mode marker. In preview the script only updates the local
+// selection UI and makes zero network requests.
+const isPreviewMode = Boolean(
+  (typeof PREVIEW_MODE !== 'undefined' && PREVIEW_MODE) ||
+  (document.querySelector && document.querySelector('[data-preview-mode="true"]'))
+);
+const PREVIEW_FEEDBACK_MESSAGE = 'Preview only — changes here are not saved.';
 
 let canEdit = CAN_EDIT;
 let pendingMode = getModeFromState(selectedStatus, INITIAL_ATTENDEE_NAMES);
@@ -107,6 +116,14 @@ updateCharacterCount();
 function scheduleCommentSave() {
   clearCommentSaveTimer();
 
+  if (isPreviewMode) {
+    if (pendingMode && canEdit) {
+      initialState.comment = commentInput ? commentInput.value : '';
+      setFeedback(PREVIEW_FEEDBACK_MESSAGE, 'pending');
+    }
+    return;
+  }
+
   if (!canEdit || !pendingMode || !hasChanges()) {
     return;
   }
@@ -121,6 +138,10 @@ function flushCommentSave() {
   if (!commentSaveTimer) return;
 
   clearCommentSaveTimer();
+  if (isPreviewMode) {
+    handlePreviewLocalSave({ reason: 'comment', showConfirmation: false });
+    return;
+  }
   requestSave({ reason: 'comment', showConfirmation: false });
 }
 
@@ -146,6 +167,11 @@ function mergeSaveOptions(currentOptions, nextOptions) {
 
 async function requestSave(options) {
   clearCommentSaveTimer();
+
+  if (isPreviewMode) {
+    handlePreviewLocalSave(options);
+    return;
+  }
 
   if (!canEdit || !pendingMode) {
     return;
@@ -176,6 +202,10 @@ async function requestSave(options) {
   );
 
   try {
+    if (typeof RSVP_POST_PATH === 'undefined' || !RSVP_POST_PATH) {
+      return;
+    }
+
     const rsvpPostUrl = new URL(RSVP_POST_PATH, window.location.origin);
     if (rsvpPostUrl.origin !== window.location.origin) {
       throw new Error('Refusing to submit RSVP to another origin.');
@@ -236,13 +266,38 @@ async function requestSave(options) {
 }
 
 function processQueuedSave() {
-  if (!canEdit || !queuedSaveOptions) {
+  if (isPreviewMode || !canEdit || !queuedSaveOptions) {
+    queuedSaveOptions = null;
     return;
   }
 
   const nextOptions = queuedSaveOptions;
   queuedSaveOptions = null;
   requestSave(nextOptions);
+}
+
+// Preview-only save: update the in-page selection/current-response UI
+// locally and make zero network requests. Never shows the saved modal.
+function handlePreviewLocalSave(options) {
+  if (!canEdit || !pendingMode) {
+    return;
+  }
+
+  if (hasInvalidPartialSelection()) {
+    setFeedback('Choose who can attend and leave anyone else unchecked.', 'pending');
+    return;
+  }
+
+  const snapshot = buildSaveSnapshot(options);
+  initialState.mode = snapshot.mode;
+  initialState.comment = snapshot.comment;
+  initialState.attendeeNames = snapshot.attendeeNames;
+  selectedStatus = snapshot.status;
+
+  syncAttendeeCheckboxes(snapshot.status === 'yes' ? snapshot.attendeeNames : []);
+  renderCurrentResponse(snapshot.status, snapshot.attendeeNames);
+  hideConfirmationModal();
+  setFeedback(PREVIEW_FEEDBACK_MESSAGE, 'pending');
 }
 
 function buildSaveSnapshot(options) {

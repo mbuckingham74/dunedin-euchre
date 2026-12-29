@@ -28,7 +28,26 @@ const emailService = require(emailServicePath);
 emailService.sendMagicLink = async () => {};
 const sentRsvpInvites = [];
 const sentNotificationEmails = [];
+const inviteSendOutcomes = new Map();
 async function recordRsvpInviteSend(participant, event) {
+  const outcome = inviteSendOutcomes.get(participant.email);
+  if (outcome === 'ambiguous') {
+    const error = new Error('Connection closed before response.');
+    error.ambiguous = true;
+    error.deliveryKey = 'test-ambiguous-delivery-key';
+    throw error;
+  }
+  if (outcome === 'ambiguous-blocked') {
+    const error = new Error('The previous invitation result is uncertain. Check delivery status before sending it again.');
+    error.name = 'email_delivery_ambiguous_error';
+    error.deliveryKey = 'test-ambiguous-delivery-key';
+    throw error;
+  }
+  if (outcome === 'failed') {
+    const error = new Error('SMTP2GO rejected the message.');
+    error.statusCode = 422;
+    throw error;
+  }
   sentRsvpInvites.push({
     participant: { ...participant },
     event: { ...event }
@@ -44,17 +63,21 @@ require.cache[emailServicePath].exports = emailService;
 const inviteStatusServicePath = require.resolve('../services/invite-status');
 delete require.cache[inviteStatusServicePath];
 const inviteStatusService = require(inviteStatusServicePath);
+const realGetEventInviteDeliveryStatus = inviteStatusService.getEventInviteDeliveryStatus;
 let mockInviteDeliveryStatus;
-inviteStatusService.getEventInviteDeliveryStatus = async (participants, event) => (
+inviteStatusService.getEventInviteDeliveryStatus = async (participants, event, options) => (
   mockInviteDeliveryStatus
-    ? mockInviteDeliveryStatus(participants, event)
+    ? mockInviteDeliveryStatus(participants, event, options)
     : {
       available: true,
       checkedAt: '2999-04-15T12:00:00.000Z',
+      lastRefreshedAt: '2999-04-15T12:00:00.000Z',
+      refreshFailed: false,
       summary: {
         delivered: participants.length,
         pending: 0,
         issue: 0,
+        unknown: 0,
         missing: 0
       },
       statuses: participants.map(participant => ({
@@ -74,6 +97,7 @@ const serverModulePath = require.resolve('../server');
 delete require.cache[serverModulePath];
 const { app } = require('../server');
 const db = require('../db/database');
+const { createDeliveryAttempt, markDeliveryAccepted } = require('../services/email-delivery-history');
 const { buildRsvpPath } = require('../services/links');
 const {
   buildLocationMapEmbedUrl,
@@ -354,6 +378,42 @@ function insertResponse(participantId, eventId, overrides = {}) {
   );
 }
 
+// UX-10 fixture: one two-person household (Alice attending, Bob declining)
+// plus three single players who have not replied = 4 addresses / 5 people.
+function insertStage2Fixture() {
+  const household = insertParticipant({
+    name: 'Alice and Bob',
+    email: 'alice-bob@example.com',
+    rsvp_token: 'alice-bob-token',
+    party_members: JSON.stringify(['Alice', 'Bob'])
+  });
+  const carol = insertParticipant({
+    name: 'Carol',
+    email: 'carol@example.com',
+    rsvp_token: 'carol-token'
+  });
+  const dan = insertParticipant({
+    name: 'Dan',
+    email: 'dan@example.com',
+    rsvp_token: 'dan-token'
+  });
+  const eve = insertParticipant({
+    name: 'Eve',
+    email: 'eve@example.com',
+    rsvp_token: 'eve-token'
+  });
+  const event = insertEvent({
+    title: 'Stage 2 Units Event',
+    event_date: '2999-04-15'
+  });
+  insertResponse(household.id, event.id, {
+    status: 'yes',
+    attendee_names: JSON.stringify(['Alice'])
+  });
+
+  return { household, carol, dan, eve, event };
+}
+
 async function signInAsAdmin() {
   const adminCredential = crypto.randomBytes(16).toString('hex');
   const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
@@ -393,6 +453,7 @@ test.beforeEach(() => {
   resetUploadsDirectory();
   sentRsvpInvites.length = 0;
   sentNotificationEmails.length = 0;
+  inviteSendOutcomes.clear();
   emailService.sendRsvpInvite = recordRsvpInviteSend;
   mockInviteDeliveryStatus = null;
 });
@@ -1158,16 +1219,338 @@ test('admin RSVP override shows a validation error when no valid attendee is sel
   assert.match(redirectedBody, /Choose who is coming before saving this RSVP\./);
 });
 
-test('admin preview route opens the selected participant RSVP page for an event', async () => {
+test('Dashboard Manage Roster and Add Member links preserve the later selected event (UX-04)', async () => {
+  insertParticipant();
+  const earlier = insertEvent({ title: 'Earlier Euchre Night', event_date: '2999-04-15' });
+  const later = insertEvent({ title: 'Later Euchre Night', event_date: '2999-05-15' });
+  const cookie = await signInAsAdmin();
+
+  const response = await request(`${baseUrl}/admin/dashboard?eventId=${later.id}`, {
+    headers: { cookie }
+  });
+  const body = await response.text();
+
+  assert.equal(response.status, 200);
+  assert.match(body, new RegExp(`href="/admin/participants\\?eventId=${later.id}"[^>]*>Manage Roster`));
+  assert.match(
+    body,
+    new RegExp(`href="/admin/participants\\?eventId=${later.id}#add-member"[^>]*>Add Member To Roster`)
+  );
+  assert.doesNotMatch(body, /href="\/admin\/participants"/);
+  assert.doesNotMatch(body, /href="\/admin\/participants#add-member"/);
+  assert.doesNotMatch(body, new RegExp(`href="/admin/participants\\?eventId=${earlier.id}`));
+});
+
+test('Participants page for a later event shows that event and distinguishes scope (UX-04)', async () => {
+  insertParticipant();
+  const earlier = insertEvent({ title: 'Earlier Euchre Night', event_date: '2999-04-15' });
+  const later = insertEvent({ title: 'Later Euchre Night', event_date: '2999-05-15' });
+  const cookie = await signInAsAdmin();
+
+  const response = await request(`${baseUrl}/admin/participants?eventId=${later.id}`, {
+    headers: { cookie }
+  });
+  const body = await response.text();
+
+  assert.equal(response.status, 200);
+  assert.match(body, /Viewing RSVPs & links for:/);
+  assert.match(body, /Later Euchre Night/);
+  assert.match(body, new RegExp(`Edit RSVP for ${later.event_date}`));
+  assert.match(body, new RegExp(`value="${later.id}"[^>]*selected`));
+  assert.doesNotMatch(body, new RegExp(`value="${earlier.id}"[^>]*selected`));
+  assert.match(body, /This event only/);
+  assert.match(body, /All events \(shared directory\)/);
+  assert.match(
+    body,
+    new RegExp(`href="/admin/dashboard\\?eventId=${later.id}"[^>]*>Back to Dashboard`)
+  );
+  assert.match(body, /Edit member \(all events\)/);
+  assert.match(body, /Remove \(all events\)/);
+  assert.match(body, /Delete permanently \(all events\)/);
+  assert.match(body, /data-confirm="Permanently delete Alice Example/);
+  assert.match(body, /Save RSVP for this event/);
+  assert.match(body, /This override applies to this event only/);
+  assert.match(body, new RegExp(`/admin/event/${later.id}/preview\\?participantId=`));
+  const eventIdInputs = body.match(new RegExp(`name="event_id" value="${later.id}"`, 'g')) || [];
+  assert.ok(eventIdInputs.length >= 4, `expected event_id hidden inputs on participant forms, saw ${eventIdInputs.length}`);
+});
+
+test('Saving an RSVP override for the later event only changes that event and redirects back to it (UX-04)', async () => {
   const participant = insertParticipant({
-    name: 'Preview Person',
+    name: 'Pam and Charlie',
+    email: 'pam.charlie@example.com',
+    rsvp_token: 'pam-charlie-token',
+    party_members: JSON.stringify(['Pam', 'Charlie'])
+  });
+  const earlier = insertEvent({ title: 'Earlier Euchre Night', event_date: '2999-04-15' });
+  const later = insertEvent({ title: 'Later Euchre Night', event_date: '2999-05-15' });
+  insertResponse(participant.id, earlier.id, {
+    status: 'no',
+    comment: 'Earlier only note.',
+    attendee_names: null
+  });
+  const cookie = await signInAsAdmin();
+
+  const pageResponse = await request(`${baseUrl}/admin/participants?eventId=${later.id}`, {
+    headers: { cookie }
+  });
+  const csrfToken = extractCsrfToken(await pageResponse.text());
+
+  const responseBody = new URLSearchParams();
+  responseBody.set('_csrf', csrfToken);
+  responseBody.set('event_id', String(later.id));
+  responseBody.set('status', 'yes');
+  responseBody.set('comment', 'Later call-in.');
+  responseBody.append('attendee_names', 'Pam');
+
+  const response = await request(`${baseUrl}/admin/participants/${participant.id}/response`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      cookie
+    },
+    body: responseBody,
+    redirect: 'manual'
+  });
+
+  assert.equal(response.status, 302);
+  assert.equal(
+    response.headers.get('location'),
+    `/admin/participants?eventId=${later.id}#participant-${participant.id}`
+  );
+  assert.deepEqual(
+    db.prepare(`
+      SELECT status, comment, attendee_names
+      FROM responses
+      WHERE participant_id = ? AND event_id = ?
+    `).get(participant.id, later.id),
+    {
+      status: 'yes',
+      comment: 'Later call-in.',
+      attendee_names: '["Pam"]'
+    }
+  );
+  assert.deepEqual(
+    db.prepare(`
+      SELECT status, comment
+      FROM responses
+      WHERE participant_id = ? AND event_id = ?
+    `).get(participant.id, earlier.id),
+    { status: 'no', comment: 'Earlier only note.' }
+  );
+
+  const invalidBody = new URLSearchParams();
+  invalidBody.set('_csrf', csrfToken);
+  invalidBody.set('event_id', String(later.id));
+  invalidBody.set('status', 'yes');
+  invalidBody.append('attendee_names', 'Someone Else');
+
+  const invalidResponse = await request(`${baseUrl}/admin/participants/${participant.id}/response`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      cookie
+    },
+    body: invalidBody,
+    redirect: 'manual'
+  });
+
+  assert.equal(invalidResponse.status, 302);
+  assert.equal(
+    invalidResponse.headers.get('location'),
+    `/admin/participants?eventId=${later.id}#participant-${participant.id}`
+  );
+  assert.equal(
+    db.prepare(`
+      SELECT comment FROM responses
+      WHERE participant_id = ? AND event_id = ?
+    `).get(participant.id, later.id).comment,
+    'Later call-in.'
+  );
+});
+
+test('Adding and updating a participant while viewing the later event keeps eventId on redirect (UX-04)', async () => {
+  const existing = insertParticipant({
+    name: 'Existing Person',
+    email: 'existing@example.com',
+    rsvp_token: 'existing-token'
+  });
+  insertParticipant({
+    name: 'Clash Person',
+    email: 'clash@example.com',
+    rsvp_token: 'clash-token'
+  });
+  insertEvent({ title: 'Earlier Euchre Night', event_date: '2999-04-15' });
+  const later = insertEvent({ title: 'Later Euchre Night', event_date: '2999-05-15' });
+  const cookie = await signInAsAdmin();
+  const expectedLocation = `/admin/participants?eventId=${later.id}`;
+
+  const addResponse = await request(`${baseUrl}/admin/participants`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', cookie },
+    body: new URLSearchParams({
+      event_id: String(later.id),
+      email: 'new.person@example.com',
+      party_member_names: 'New Person'
+    }),
+    redirect: 'manual'
+  });
+  assert.equal(addResponse.status, 302);
+  assert.equal(addResponse.headers.get('location'), expectedLocation);
+  assert.ok(db.prepare('SELECT * FROM participants WHERE email = ?').get('new.person@example.com'));
+
+  const invalidAddResponse = await request(`${baseUrl}/admin/participants`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', cookie },
+    body: new URLSearchParams({
+      event_id: String(later.id),
+      email: '',
+      party_member_names: ''
+    }),
+    redirect: 'manual'
+  });
+  assert.equal(invalidAddResponse.status, 302);
+  assert.equal(invalidAddResponse.headers.get('location'), expectedLocation);
+
+  const updateResponse = await request(`${baseUrl}/admin/participants/${existing.id}/update`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', cookie },
+    body: new URLSearchParams({
+      event_id: String(later.id),
+      email: 'renamed@example.com',
+      party_member_names: 'Renamed Person'
+    }),
+    redirect: 'manual'
+  });
+  assert.equal(updateResponse.status, 302);
+  assert.equal(updateResponse.headers.get('location'), expectedLocation);
+  assert.equal(
+    db.prepare('SELECT email FROM participants WHERE id = ?').get(existing.id).email,
+    'renamed@example.com'
+  );
+
+  const conflictResponse = await request(`${baseUrl}/admin/participants/${existing.id}/update`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', cookie },
+    body: new URLSearchParams({
+      event_id: String(later.id),
+      email: 'clash@example.com',
+      party_member_names: 'Renamed Person'
+    }),
+    redirect: 'manual'
+  });
+  assert.equal(conflictResponse.status, 302);
+  assert.equal(conflictResponse.headers.get('location'), expectedLocation);
+});
+
+test('Deactivating, reactivating, and permanently deleting while viewing the later event keeps eventId on redirect (UX-04)', async () => {
+  const participant = insertParticipant();
+  const inactive = insertParticipant({
+    name: 'Inactive Person',
+    email: 'inactive.person@example.com',
+    rsvp_token: 'inactive-person-token',
+    active: 0
+  });
+  insertEvent({ title: 'Earlier Euchre Night', event_date: '2999-04-15' });
+  const later = insertEvent({ title: 'Later Euchre Night', event_date: '2999-05-15' });
+  const cookie = await signInAsAdmin();
+  const expectedLocation = `/admin/participants?eventId=${later.id}`;
+
+  const deleteResponse = await request(`${baseUrl}/admin/participants/${participant.id}/delete`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', cookie },
+    body: new URLSearchParams({ event_id: String(later.id) }),
+    redirect: 'manual'
+  });
+  assert.equal(deleteResponse.status, 302);
+  assert.equal(deleteResponse.headers.get('location'), expectedLocation);
+  assert.equal(db.prepare('SELECT active FROM participants WHERE id = ?').get(participant.id).active, 0);
+
+  const reactivateResponse = await request(`${baseUrl}/admin/participants/${participant.id}/reactivate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', cookie },
+    body: new URLSearchParams({ event_id: String(later.id) }),
+    redirect: 'manual'
+  });
+  assert.equal(reactivateResponse.status, 302);
+  assert.equal(reactivateResponse.headers.get('location'), expectedLocation);
+  assert.equal(db.prepare('SELECT active FROM participants WHERE id = ?').get(participant.id).active, 1);
+
+  const permanentResponse = await request(`${baseUrl}/admin/participants/${inactive.id}/permanent-delete`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', cookie },
+    body: new URLSearchParams({ event_id: String(later.id) }),
+    redirect: 'manual'
+  });
+  assert.equal(permanentResponse.status, 302);
+  assert.equal(permanentResponse.headers.get('location'), expectedLocation);
+  assert.equal(db.prepare('SELECT * FROM participants WHERE id = ?').get(inactive.id), undefined);
+});
+
+test('Participants page with an explicit invalid eventId does not silently fall back to another event (UX-04)', async () => {
+  const earlier = insertEvent({ title: 'Earlier Euchre Night', event_date: '2999-04-15' });
+  const cookie = await signInAsAdmin();
+
+  for (const query of ['eventId=999999', 'eventId=abc']) {
+    const response = await request(`${baseUrl}/admin/participants?${query}`, {
+      headers: { cookie }
+    });
+    const body = await response.text();
+    assert.equal(response.status, 404, query);
+    assert.match(body, /Event not found\./);
+    assert.doesNotMatch(body, /Viewing RSVPs/);
+  }
+
+  const validResponse = await request(`${baseUrl}/admin/participants?eventId=${earlier.id}`, {
+    headers: { cookie }
+  });
+  assert.equal(validResponse.status, 200);
+  assert.match(await validResponse.text(), /Viewing RSVPs & links for:/);
+});
+
+test('UX-04 scope changes introduce no inline handlers and keep confirm/modal wiring', () => {
+  const participants = fs.readFileSync(path.join(__dirname, '../views/admin/participants.ejs'), 'utf8');
+  const dashboard = fs.readFileSync(path.join(__dirname, '../views/admin/dashboard.ejs'), 'utf8');
+  const roster = fs.readFileSync(path.join(__dirname, '../views/admin/roster.ejs'), 'utf8');
+
+  for (const [label, source] of [['participants', participants], ['dashboard', dashboard], ['roster', roster]]) {
+    assert.doesNotMatch(source, /\son[a-z]+\s*=/i, `${label} should not contain inline handlers`);
+  }
+  assert.match(participants, /data-confirm="Permanently delete/);
+  assert.match(participants, /data-confirm="Reactivate/);
+  assert.match(participants, /data-confirm="Remove \(deactivate\)/);
+  assert.match(participants, /data-modal-backdrop="edit-modal"/);
+  assert.match(participants, /data-modal-backdrop="response-modal"/);
+  assert.match(participants, /data-close-modal="edit-modal"/);
+  assert.match(participants, /data-close-modal="response-modal"/);
+  assert.match(participants, /name="event_id"/);
+  assert.match(participants, /preview\?participantId=/);
+  assert.match(dashboard, /participants\?eventId=/);
+  assert.match(roster, /ongoing shared list for all games/);
+});
+
+test('admin preview route renders the guest RSVP page in isolated preview mode', async () => {
+  const participant = insertParticipant({
+    name: 'Pam and Charlie',
     email: 'preview@example.com',
-    rsvp_token: 'preview-token'
+    rsvp_token: 'preview-token',
+    party_members: JSON.stringify(['Pam', 'Charlie'])
   });
   const event = insertEvent({
     title: 'Preview Event',
-    event_date: '2999-04-15'
+    event_date: '2999-04-15',
+    is_published: 1
   });
+  insertResponse(participant.id, event.id, {
+    status: 'yes',
+    comment: 'Pam called in advance.',
+    attendee_names: JSON.stringify(['Pam'])
+  });
+  const responseBefore = db.prepare(`
+    SELECT status, comment, attendee_names, change_count
+    FROM responses
+    WHERE participant_id = ? AND event_id = ?
+  `).get(participant.id, event.id);
   const cookie = await signInAsAdmin();
 
   const response = await request(`${baseUrl}/admin/event/${event.id}/preview?participantId=${participant.id}`, {
@@ -1175,8 +1558,34 @@ test('admin preview route opens the selected participant RSVP page for an event'
     redirect: 'manual'
   });
 
-  assert.equal(response.status, 302);
-  assert.equal(response.headers.get('location'), buildRsvpPath(participant, event));
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('location'), null);
+  assert.equal(response.headers.get('x-frame-options'), 'SAMEORIGIN');
+  const body = await response.text();
+  assert.match(body, /Preview only — changes here are not saved\./);
+  assert.match(body, /data-preview-mode="true"/);
+  assert.match(body, /const PREVIEW_MODE = true;/);
+  assert.match(body, /const RSVP_POST_PATH = "";/);
+  assert.ok(!body.includes(buildRsvpPath(participant, event)));
+  assert.doesNotMatch(body, /RSVP_POST_PATH = "\/rsvp\//);
+  assert.doesNotMatch(body, /action="\/rsvp\//);
+  // Exact guest layout/state is mirrored for the organizer.
+  assert.match(body, /Pam and Charlie/);
+  assert.match(body, /Preview Event/);
+  assert.match(body, /We&#39;ll both attend/);
+  assert.match(body, /Pam will attend/);
+  assert.match(body, /Charlie will attend/);
+  assert.match(body, /Coming: Pam\. Not attending: Charlie\./);
+  assert.match(body, /Pam called in advance\./);
+  // Previewing must not modify the real RSVP.
+  assert.deepEqual(
+    db.prepare(`
+      SELECT status, comment, attendee_names, change_count
+      FROM responses
+      WHERE participant_id = ? AND event_id = ?
+    `).get(participant.id, event.id),
+    responseBefore
+  );
 });
 
 test('admin preview route defaults to the first active participant when none is selected', async () => {
@@ -1197,11 +1606,119 @@ test('admin preview route defaults to the first active participant when none is 
   const cookie = await signInAsAdmin();
 
   const response = await request(`${baseUrl}/admin/event/${event.id}/preview`, {
-    headers: { cookie }
+    headers: { cookie },
+    redirect: 'manual'
   });
 
   assert.equal(response.status, 200);
-  assert.equal(response.url, `${baseUrl}${buildRsvpPath(participant, event)}`);
+  const body = await response.text();
+  assert.match(body, /Preview only — changes here are not saved\./);
+  assert.match(body, /Preview Person/);
+  assert.match(body, /data-preview-mode="true"/);
+  assert.ok(!body.includes(buildRsvpPath(participant, event)));
+  assert.equal(
+    db.prepare('SELECT COUNT(*) AS count FROM responses WHERE participant_id = ? AND event_id = ?')
+      .get(participant.id, event.id).count,
+    0
+  );
+});
+
+test('admin preview route requires admin auth', async () => {
+  const participant = insertParticipant({
+    name: 'Preview Person',
+    email: 'preview@example.com',
+    rsvp_token: 'preview-token'
+  });
+  const event = insertEvent({
+    title: 'Preview Event',
+    event_date: '2999-04-15'
+  });
+
+  const response = await request(`${baseUrl}/admin/event/${event.id}/preview?participantId=${participant.id}`, {
+    redirect: 'manual'
+  });
+
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get('location'), '/admin');
+});
+
+test('guest RSVP save and admin RSVP override still work after previewing', async () => {
+  const participant = insertParticipant({
+    name: 'Preview Person',
+    email: 'preview@example.com',
+    rsvp_token: 'preview-token'
+  });
+  const event = insertEvent({
+    title: 'Preview Event',
+    event_date: '2999-04-15'
+  });
+  const cookie = await signInAsAdmin();
+
+  const previewResponse = await request(`${baseUrl}/admin/event/${event.id}/preview?participantId=${participant.id}`, {
+    headers: { cookie },
+    redirect: 'manual'
+  });
+  assert.equal(previewResponse.status, 200);
+  await previewResponse.text();
+  assert.equal(
+    db.prepare('SELECT COUNT(*) AS count FROM responses WHERE participant_id = ? AND event_id = ?')
+      .get(participant.id, event.id).count,
+    0
+  );
+
+  const guestResponse = await request(`${baseUrl}${buildRsvpPath(participant, event)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status: 'yes', comment: 'Guest saved this.' })
+  });
+  assert.equal(guestResponse.status, 200);
+  assert.deepEqual(
+    db.prepare(`
+      SELECT status, comment
+      FROM responses
+      WHERE participant_id = ? AND event_id = ?
+    `).get(participant.id, event.id),
+    { status: 'yes', comment: 'Guest saved this.' }
+  );
+
+  const pageResponse = await request(`${baseUrl}/admin/participants?eventId=${event.id}`, {
+    headers: { cookie }
+  });
+  const csrfToken = extractCsrfToken(await pageResponse.text());
+  const overrideBody = new URLSearchParams();
+  overrideBody.set('_csrf', csrfToken);
+  overrideBody.set('selected_event_id', String(event.id));
+  overrideBody.set('status', 'maybe');
+  overrideBody.set('comment', 'Admin override note.');
+
+  const overrideResponse = await request(`${baseUrl}/admin/participants/${participant.id}/response`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      cookie
+    },
+    body: overrideBody,
+    redirect: 'manual'
+  });
+
+  assert.equal(overrideResponse.status, 302);
+  assert.deepEqual(
+    db.prepare(`
+      SELECT status, comment
+      FROM responses
+      WHERE participant_id = ? AND event_id = ?
+    `).get(participant.id, event.id),
+    { status: 'maybe', comment: 'Admin override note.' }
+  );
+});
+
+test('rsvp autosave script blocks every save in preview mode', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../public/js/rsvp.js'), 'utf8');
+
+  assert.match(source, /data-preview-mode="true"/);
+  assert.match(source, /isPreviewMode/);
+  assert.match(source, /handlePreviewLocalSave/);
+  assert.ok(source.indexOf('isPreviewMode') < source.indexOf('sameOriginFetch(rsvpPostUrl'));
 });
 
 test('invite preview page shows the invitee view with the final send action', async () => {
@@ -1228,13 +1745,177 @@ test('invite preview page shows the invitee view with the final send action', as
   assert.equal(response.status, 200);
   const body = await response.text();
   assert.match(body, /Invite Preview/);
-  assert.match(body, /Confirm and send RSVP to 2 invitees/);
+  assert.match(body, /Confirm and send RSVP to 2 addresses \(2 people\)/);
+  assert.match(body, /data-confirm="Send RSVP emails now to 2 email addresses representing 2 people\?"/);
   assert.match(body, /Queue Day-Before Reminder/);
   assert.match(body, /9:00 AM EDT/);
   assert.match(body, /Invite Delivery/);
-  assert.ok(body.includes(`src="${buildRsvpPath(participant, event)}"`));
+  assert.ok(body.includes(`src="/admin/event/${event.id}/preview?participantId=${participant.id}"`));
+  assert.ok(!body.includes(`src="${buildRsvpPath(participant, event)}"`));
   assert.match(body, /Back to Edit Event/);
   assert.match(body, new RegExp(`/admin/event/${event.id}/edit`));
+});
+
+test('dashboard RSVP snapshot separates people counts from household address replies (UX-10 fixture)', async () => {
+  const { event } = insertStage2Fixture();
+  const cookie = await signInAsAdmin();
+
+  const response = await request(`${baseUrl}/admin/dashboard?eventId=${event.id}`, {
+    headers: { cookie }
+  });
+
+  assert.equal(response.status, 200);
+  const body = await response.text();
+
+  // People-level boxes: Alice coming, Bob declined, nobody maybe, 3 no reply.
+  assert.match(body, /1<\/span><span class="count-lbl">Coming \(people\)/);
+  assert.match(body, /1<\/span><span class="count-lbl">Declined \(people\)/);
+  assert.match(body, /0<\/span><span class="count-lbl">Maybe \(people\)/);
+  assert.match(body, /3<\/span><span class="count-lbl">No reply \(people\)/);
+
+  // The split household is not summed as a bare "2 responded": people and
+  // replied addresses are both named.
+  assert.match(
+    body,
+    /1 coming, 1 declined, 0 maybe, 3 no reply — 5 people on today's active list \(4 addresses\)\. 2 people accounted for \(1 of 4 addresses replied\)\./
+  );
+  assert.match(body, /2 people accounted for \(1 of 4 addresses replied\)/);
+  assert.doesNotMatch(body, /\b2 responded\b/);
+  assert.doesNotMatch(body, /invited players/);
+  assert.match(body, /People counts reflect today's active list, not who has been invited for this event yet\./);
+
+  // Roster card uses the same active-list units.
+  assert.match(body, /<strong>4 active addresses<\/strong>[\s\S]*?<strong>5 people<\/strong> on today's active list\./);
+});
+
+test('invite preview shows addresses and people in the send button and confirm text (UX-10 fixture)', async () => {
+  const { household, event } = insertStage2Fixture();
+  const cookie = await signInAsAdmin();
+
+  const response = await request(
+    `${baseUrl}/admin/event/${event.id}/invite-preview?participantId=${household.id}`,
+    { headers: { cookie } }
+  );
+
+  assert.equal(response.status, 200);
+  const body = await response.text();
+
+  assert.match(body, /Confirm and send RSVP to 4 addresses \(5 people\)/);
+  assert.match(body, /data-confirm="Send RSVP emails now to 4 email addresses representing 5 people\?"/);
+  assert.match(body, /This send goes to <strong>4 email addresses representing 5 people<\/strong>/);
+  assert.doesNotMatch(body, /Send RSVP emails now to all 4 active invitees/);
+});
+
+test('invite preview uses singular address and people labels', async () => {
+  const household = insertParticipant({
+    name: 'Alice and Bob',
+    email: 'alice-bob@example.com',
+    rsvp_token: 'alice-bob-token',
+    party_members: JSON.stringify(['Alice', 'Bob'])
+  });
+  const householdEvent = insertEvent({
+    title: 'Singular Household Event',
+    event_date: '2999-04-15'
+  });
+  let cookie = await signInAsAdmin();
+
+  let response = await request(
+    `${baseUrl}/admin/event/${householdEvent.id}/invite-preview?participantId=${household.id}`,
+    { headers: { cookie } }
+  );
+
+  assert.equal(response.status, 200);
+  let body = await response.text();
+  assert.match(body, /Confirm and send RSVP to 1 address \(2 people\)/);
+  assert.match(body, /data-confirm="Send RSVP emails now to 1 email address representing 2 people\?"/);
+
+  resetDatabase();
+  const single = insertParticipant({
+    name: 'Alice',
+    email: 'alice@example.com',
+    rsvp_token: 'alice-token'
+  });
+  const singleEvent = insertEvent({
+    title: 'Singular Person Event',
+    event_date: '2999-04-15'
+  });
+  cookie = await signInAsAdmin();
+
+  response = await request(
+    `${baseUrl}/admin/event/${singleEvent.id}/invite-preview?participantId=${single.id}`,
+    { headers: { cookie } }
+  );
+
+  assert.equal(response.status, 200);
+  body = await response.text();
+  assert.match(body, /Confirm and send RSVP to 1 address \(1 person\)/);
+  assert.match(body, /data-confirm="Send RSVP emails now to 1 email address representing 1 person\?"/);
+});
+
+test('invite delivery labels counts as addresses representing people (UX-10 fixture)', async () => {
+  const { household, event } = insertStage2Fixture();
+  mockInviteDeliveryStatus = participants => ({
+    available: true,
+    checkedAt: '2999-04-15T12:00:00.000Z',
+    lastRefreshedAt: '2999-04-15T12:00:00.000Z',
+    refreshFailed: false,
+    summary: {
+      delivered: 1,
+      pending: 0,
+      issue: 0,
+      unknown: 0,
+      missing: participants.length - 1
+    },
+    statuses: participants.map(participant => ({
+      participant,
+      sentAt: participant.id === household.id ? '2999-04-15T12:00:00.000Z' : null,
+      emailId: participant.id === household.id ? 'email-household' : null,
+      lastEvent: participant.id === household.id ? 'delivered' : null,
+      group: participant.id === household.id ? 'delivered' : 'missing',
+      label: participant.id === household.id ? 'Delivered' : 'Missing'
+    })),
+    error: null
+  });
+  const cookie = await signInAsAdmin();
+
+  const response = await request(`${baseUrl}/admin/event/${event.id}/invite-status`, {
+    headers: { cookie }
+  });
+
+  assert.equal(response.status, 200);
+  const body = await response.text();
+
+  assert.match(body, /1<\/span><span class="count-lbl">Delivered \(addresses\)/);
+  assert.match(body, /3<\/span><span class="count-lbl">Not sent \(addresses\)/);
+  assert.match(body, /active addresses show confirmed delivery — 4 addresses \(5 people\) in total\./);
+  assert.match(body, /Each row below is one email address \(one household invite\), not necessarily one person\./);
+  assert.match(body, /2 people on this address/);
+  assert.match(body, /1 person on this address/);
+});
+
+test('participants and roster pages show active addresses and total people (UX-10 fixture)', async () => {
+  const { event } = insertStage2Fixture();
+  const cookie = await signInAsAdmin();
+
+  const participantsResponse = await request(`${baseUrl}/admin/participants?eventId=${event.id}`, {
+    headers: { cookie }
+  });
+
+  assert.equal(participantsResponse.status, 200);
+  const participantsBody = await participantsResponse.text();
+  assert.match(participantsBody, /\(4 active addresses · 5 people\)/);
+  assert.match(participantsBody, /2 people on this address/);
+  assert.match(participantsBody, /1 person on this address/);
+
+  const rosterResponse = await request(`${baseUrl}/admin/roster`, {
+    headers: { cookie }
+  });
+
+  assert.equal(rosterResponse.status, 200);
+  const rosterBody = await rosterResponse.text();
+  assert.match(rosterBody, /<strong>4 active addresses<\/strong>[\s\S]*?<strong>5 people<\/strong> on today's active list\./);
+  assert.match(rosterBody, /\(2 people\)/);
+  assert.match(rosterBody, /\(1 person\)/);
 });
 
 test('admin can queue the default day-before reminder for invite recipients', async () => {
@@ -1250,10 +1931,13 @@ test('admin can queue the default day-before reminder for invite recipients', as
   mockInviteDeliveryStatus = async participants => ({
     available: true,
     checkedAt: '2999-04-22T12:00:00.000Z',
+    lastRefreshedAt: '2999-04-22T12:00:00.000Z',
+    refreshFailed: false,
     summary: {
       delivered: participants.length,
       pending: 0,
       issue: 0,
+      unknown: 0,
       missing: 0
     },
     statuses: participants.map(entry => ({
@@ -1317,7 +2001,7 @@ test('dashboard edit links point to the dedicated event editor', async () => {
   assert.match(body, /href="\/admin\/event\/\d+\/invite-status"/);
   assert.match(body, />Invite Preview</);
   assert.match(body, />Invite Delivery</);
-  assert.doesNotMatch(body, /Confirm and send RSVP to 1 invitee/);
+  assert.doesNotMatch(body, /Confirm and send RSVP to 1 address/);
 });
 
 test('event edit page includes the invitee list and preview workflow actions', async () => {
@@ -1698,10 +2382,13 @@ test('invite delivery page shows live status for each participant', async () => 
   mockInviteDeliveryStatus = participants => ({
     available: true,
     checkedAt: '2999-04-15T12:00:00.000Z',
+    lastRefreshedAt: '2999-04-15T12:00:00.000Z',
+    refreshFailed: false,
     summary: {
       delivered: 1,
       pending: 0,
       issue: 0,
+      unknown: 0,
       missing: 1
     },
     statuses: participants.map(participant => ({
@@ -1728,7 +2415,344 @@ test('invite delivery page shows live status for each participant', async () => 
   assert.match(body, /No action needed/);
   assert.match(body, /Send Now/);
   assert.match(body, /1<\/span><span class="count-lbl">Delivered/);
-  assert.match(body, /1<\/span><span class="count-lbl">Missing/);
+  assert.match(body, /0<\/span><span class="count-lbl">Awaiting confirmation/);
+  assert.match(body, /0<\/span><span class="count-lbl">Unknown/);
+  assert.match(body, /0<\/span><span class="count-lbl">Needs attention/);
+  assert.match(body, /1<\/span><span class="count-lbl">Not sent/);
+  assert.doesNotMatch(body, /In flight/);
+  assert.match(body, /active addresses show confirmed delivery/);
+});
+
+test('invite delivery page warns on provider activity outage and keeps saved unknown rows without a blind resend', async () => {
+  const participant = insertParticipant({
+    name: 'Unknown Person',
+    email: 'unknown-delivery@example.com',
+    rsvp_token: 'unknown-delivery-token'
+  });
+  const event = insertEvent({
+    title: 'Delivery Outage Event',
+    event_date: '2999-04-15'
+  });
+  mockInviteDeliveryStatus = participants => ({
+    available: true,
+    checkedAt: '2999-04-15T12:00:00.000Z',
+    lastRefreshedAt: null,
+    refreshFailed: true,
+    summary: {
+      delivered: 0,
+      pending: 0,
+      issue: 0,
+      unknown: 1,
+      missing: 0
+    },
+    statuses: participants.map(entry => ({
+      participant: entry,
+      sentAt: entry.id === participant.id ? '2999-04-15T12:00:00.000Z' : null,
+      emailId: null,
+      lastEvent: 'ambiguous',
+      group: 'unknown',
+      label: 'Delivery Unknown'
+    })),
+    error: 'SMTP2GO activity unavailable <script>alert(1)</script>.'
+  });
+  const cookie = await signInAsAdmin();
+
+  const response = await request(`${baseUrl}/admin/event/${event.id}/invite-status`, {
+    headers: { cookie }
+  });
+
+  assert.equal(response.status, 200);
+  const body = await response.text();
+  assert.match(body, /Live provider activity could not be refreshed right now/);
+  assert.match(body, /showing saved delivery records below/i);
+  assert.match(body, /Activity check unavailable \(showing saved records\)/);
+  assert.doesNotMatch(body, /Last checked:/);
+  assert.match(body, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+  assert.doesNotMatch(body, /<script>alert\(1\)<\/script>/);
+  assert.match(body, /Unknown Person/);
+  assert.match(body, /unknown-delivery@example\.com/);
+  assert.match(body, /Delivery Unknown/);
+  assert.match(body, /1<\/span><span class="count-lbl">Unknown/);
+  assert.match(body, /Check provider activity before resending/);
+  assert.doesNotMatch(body, /No action needed/);
+  assert.doesNotMatch(body, /Send Now/);
+});
+
+test('invite delivery page shows awaiting confirmation guidance for pending rows', async () => {
+  const pendingParticipant = insertParticipant({
+    name: 'Pending Person',
+    email: 'pending-delivery@example.com',
+    rsvp_token: 'pending-delivery-token'
+  });
+  const deliveredParticipant = insertParticipant({
+    name: 'Confirmed Person',
+    email: 'confirmed-delivery@example.com',
+    rsvp_token: 'confirmed-delivery-token'
+  });
+  const event = insertEvent({
+    title: 'Pending Delivery Event',
+    event_date: '2999-04-15'
+  });
+  mockInviteDeliveryStatus = participants => ({
+    available: true,
+    checkedAt: '2999-04-15T12:00:00.000Z',
+    lastRefreshedAt: '2999-04-15T12:00:00.000Z',
+    refreshFailed: false,
+    summary: {
+      delivered: 1,
+      pending: 1,
+      issue: 0,
+      unknown: 0,
+      missing: 0
+    },
+    statuses: participants.map(entry => ({
+      participant: entry,
+      sentAt: '2999-04-15T12:00:00.000Z',
+      emailId: `email-${entry.id}`,
+      lastEvent: entry.id === pendingParticipant.id ? 'accepted' : 'delivered',
+      group: entry.id === pendingParticipant.id ? 'pending' : 'delivered',
+      label: entry.id === pendingParticipant.id ? 'Accepted' : 'Delivered'
+    })),
+    error: null
+  });
+  const cookie = await signInAsAdmin();
+
+  const response = await request(`${baseUrl}/admin/event/${event.id}/invite-status`, {
+    headers: { cookie }
+  });
+
+  assert.equal(response.status, 200);
+  const body = await response.text();
+  assert.match(body, /Awaiting delivery confirmation/);
+  assert.match(body, /1<\/span><span class="count-lbl">Awaiting confirmation/);
+  assert.doesNotMatch(body, /In flight/);
+  assert.match(body, /active addresses show confirmed delivery/);
+  assert.doesNotMatch(body, /Send Now/);
+});
+
+test('invite-status page refreshes live activity via the SMTP2GO API base, never the site baseUrl', async () => {
+  const participant = insertParticipant({
+    name: 'Live Activity Person',
+    email: 'live-activity@example.com',
+    rsvp_token: 'live-activity-token'
+  });
+  const event = insertEvent({
+    title: 'Live Activity Event',
+    event_date: '2999-04-15'
+  });
+  const attempt = createDeliveryAttempt({
+    purpose: 'invitation',
+    eventId: event.id,
+    participantId: participant.id,
+    recipientEmail: participant.email,
+    subject: 'Dunedin Euchre – RSVP for Live Activity Event'
+  });
+  markDeliveryAccepted(attempt.deliveryKey, {
+    providerMessageId: 'smtp-live-activity-1',
+    sentAt: '2026-04-22T23:41:49.000Z'
+  });
+
+  // Delegate to the real service implementation (captured before the mock
+  // above was installed) with whatever options the route passes through.
+  mockInviteDeliveryStatus = (participants, evt, options) => (
+    realGetEventInviteDeliveryStatus(participants, evt, options)
+  );
+  const cookie = await signInAsAdmin();
+
+  const activityCalls = [];
+  const previousApiKey = process.env.SMTP2GO_API_KEY;
+  const previousApiBase = process.env.SMTP2GO_API_BASE_URL;
+  const previousFetch = global.fetch;
+  process.env.SMTP2GO_API_KEY = crypto.randomBytes(16).toString('hex');
+  delete process.env.SMTP2GO_API_BASE_URL;
+  global.fetch = async (url, init) => {
+    const target = String(url);
+    if (target.includes('/activity/search')) {
+      activityCalls.push(target);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          data: {
+            events: [{
+              email_id: 'smtp-live-activity-1',
+              event: 'delivered',
+              date: '2026-04-23T01:00:00.000Z',
+              recipient: participant.email
+            }],
+            continue_token: null
+          }
+        })
+      };
+    }
+    return nativeFetch(url, init);
+  };
+
+  try {
+    const response = await request(`${baseUrl}/admin/event/${event.id}/invite-status`, {
+      headers: { cookie }
+    });
+
+    assert.equal(response.status, 200);
+    const body = await response.text();
+    assert.deepEqual(activityCalls, ['https://api.smtp2go.com/v3/activity/search']);
+    assert.match(body, /Live Activity Person/);
+    assert.match(body, /Delivered/);
+    assert.match(body, /1<\/span><span class="count-lbl">Delivered/);
+    assert.doesNotMatch(body, /Live provider activity could not be refreshed/);
+  } finally {
+    global.fetch = previousFetch;
+    if (previousApiKey === undefined) delete process.env.SMTP2GO_API_KEY;
+    else process.env.SMTP2GO_API_KEY = previousApiKey;
+    if (previousApiBase === undefined) delete process.env.SMTP2GO_API_BASE_URL;
+    else process.env.SMTP2GO_API_BASE_URL = previousApiBase;
+  }
+});
+
+test('bulk notify receipt says accepted and distinguishes unknown from failed', async () => {
+  insertParticipant({
+    name: 'Accepted Person',
+    email: 'bulk-accepted@example.com',
+    rsvp_token: 'bulk-accepted-token'
+  });
+  insertParticipant({
+    name: 'Unknown Person',
+    email: 'bulk-unknown@example.com',
+    rsvp_token: 'bulk-unknown-token'
+  });
+  insertParticipant({
+    name: 'Failed Person',
+    email: 'bulk-failed@example.com',
+    rsvp_token: 'bulk-failed-token'
+  });
+  const event = insertEvent({
+    title: 'Bulk Notify Event',
+    event_date: '2999-04-15'
+  });
+  inviteSendOutcomes.set('bulk-unknown@example.com', 'ambiguous');
+  inviteSendOutcomes.set('bulk-failed@example.com', 'failed');
+  const cookie = await signInAsAdmin();
+
+  const response = await request(`${baseUrl}/admin/event/${event.id}/notify`, {
+    method: 'POST',
+    headers: { cookie },
+    redirect: 'manual'
+  });
+
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get('location'), `/admin/dashboard?eventId=${event.id}`);
+  assert.equal(sentRsvpInvites.length, 1);
+
+  const dashboardResponse = await request(`${baseUrl}/admin/dashboard?eventId=${event.id}`, {
+    headers: { cookie }
+  });
+  const body = await dashboardResponse.text();
+  assert.match(
+    body,
+    /Invites processed: 1 accepted by provider, 1 outcome unknown \(check Invite Delivery before resending\), 1 failed\./
+  );
+  assert.doesNotMatch(body, /delivered/);
+});
+
+test('single send-invite receipt distinguishes accepted, failed, and outcome unknown', async () => {
+  const unknownParticipant = insertParticipant({
+    name: 'Single Unknown',
+    email: 'single-unknown@example.com',
+    rsvp_token: 'single-unknown-token'
+  });
+  const failedParticipant = insertParticipant({
+    name: 'Single Failed',
+    email: 'single-failed@example.com',
+    rsvp_token: 'single-failed-token'
+  });
+  const acceptedParticipant = insertParticipant({
+    name: 'Single Accepted',
+    email: 'single-accepted@example.com',
+    rsvp_token: 'single-accepted-token'
+  });
+  const event = insertEvent({
+    title: 'Single Send Event',
+    event_date: '2999-04-15'
+  });
+  inviteSendOutcomes.set('single-unknown@example.com', 'ambiguous');
+  inviteSendOutcomes.set('single-failed@example.com', 'failed');
+  const cookie = await signInAsAdmin();
+
+  async function sendAndReadFlash(participantId) {
+    const sendResponse = await request(`${baseUrl}/admin/event/${event.id}/send-invite`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        cookie
+      },
+      body: new URLSearchParams({ participant_id: String(participantId) }),
+      redirect: 'manual'
+    });
+    assert.equal(sendResponse.status, 302);
+    assert.equal(sendResponse.headers.get('location'), `/admin/event/${event.id}/invite-status`);
+
+    const pageResponse = await request(`${baseUrl}/admin/event/${event.id}/invite-status`, {
+      headers: { cookie }
+    });
+    return pageResponse.text();
+  }
+
+  let body = await sendAndReadFlash(acceptedParticipant.id);
+  assert.match(body, /Invite accepted by provider for single-accepted@example\.com \(Single Accepted\)\./);
+  assert.doesNotMatch(body, /Invite sent to single-accepted@example\.com/);
+
+  body = await sendAndReadFlash(unknownParticipant.id);
+  assert.match(body, /Invite outcome unknown for single-unknown@example\.com \(Single Unknown\) — check Invite Delivery before resending\./);
+
+  body = await sendAndReadFlash(failedParticipant.id);
+  assert.match(body, /Invite failed for single-failed@example\.com \(Single Failed\)/);
+  assert.equal(sentRsvpInvites.length, 1);
+});
+
+test('quick send selected invites distinguishes accepted from outcome unknown', async () => {
+  const acceptedParticipant = insertParticipant({
+    name: 'Quick Accepted',
+    email: 'quick-accepted@example.com',
+    rsvp_token: 'quick-accepted-token'
+  });
+  const unknownParticipant = insertParticipant({
+    name: 'Quick Unknown',
+    email: 'quick-unknown@example.com',
+    rsvp_token: 'quick-unknown-token'
+  });
+  const event = insertEvent({
+    title: 'Quick Unknown Event',
+    event_date: '2999-04-15'
+  });
+  inviteSendOutcomes.set('quick-unknown@example.com', 'ambiguous-blocked');
+  const cookie = await signInAsAdmin();
+
+  const response = await request(`${baseUrl}/admin/event/${event.id}/send-selected-invites`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      cookie
+    },
+    body: (() => {
+      const form = new URLSearchParams();
+      form.append('participant_ids', String(acceptedParticipant.id));
+      form.append('participant_ids', String(unknownParticipant.id));
+      return form;
+    })(),
+    redirect: 'manual'
+  });
+
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get('location'), `/admin/event/${event.id}/edit#quick-invite`);
+  assert.equal(sentRsvpInvites.length, 1);
+
+  const pageResponse = await request(`${baseUrl}/admin/event/${event.id}/edit`, {
+    headers: { cookie }
+  });
+  const body = await pageResponse.text();
+  assert.match(body, /Invite accepted by provider for Quick Accepted\./);
+  assert.match(body, /Outcome unknown for Quick Unknown — check Invite Delivery before resending\./);
+  assert.doesNotMatch(body, /delivered/);
 });
 
 test('admin can send a single live invite from the invite delivery page', async () => {
@@ -1813,7 +2837,7 @@ test('dashboard shows the full roster even when no event is selected', async () 
   assert.match(body, /Manage Roster/);
   assert.match(body, /Add Member To Roster/);
   assert.match(body, /href="\/admin\/participants#add-member"/);
-  assert.match(body, /<strong>2<\/strong>\s*active participants will receive event invites\./);
+  assert.match(body, /<strong>2 active addresses<\/strong>\s*·\s*<strong>2 people<\/strong> on today's active list\./);
   assert.match(body, /Alice Invitee/);
   assert.match(body, /alice\.invitee@example\.com/);
   assert.match(body, /Bob Invitee/);
@@ -2022,7 +3046,7 @@ test('roster page shows the global invite list from the database', async () => {
   assert.match(body, /Manage Roster/);
   assert.match(body, /Add Member To Roster/);
   assert.match(body, /href="\/admin\/participants#add-member"/);
-  assert.match(body, /<strong>2<\/strong>\s*active participants?\./);
+  assert.match(body, /<strong>2 active addresses<\/strong>\s*·\s*<strong>2 people<\/strong> on today's active list\./);
   assert.match(body, /Alice Invitee/);
   assert.match(body, /alice\.invitee@example\.com/);
   assert.match(body, /Bob Invitee/);
@@ -2781,6 +3805,313 @@ test('location manager delete preserves event venue snapshots for locations alre
   assert.equal(fs.existsSync(locationPath), true);
 });
 
+// ── UX-02: real multipart venue forms (nativeFetch, no x-csrf-token header) ──
+// These tests deliberately bypass the `request` wrapper above, which
+// injects an x-csrf-token header and would mask the original bug where
+// server-level CSRF validation ran before multer parsed req.body.
+async function fetchLocationsCsrfToken(cookie) {
+  const response = await nativeFetch(`${baseUrl}/admin/locations`, {
+    headers: { cookie }
+  });
+  assert.equal(response.status, 200);
+  return extractCsrfToken(await response.text());
+}
+
+function listUploadedFiles() {
+  return fs.readdirSync(process.env.UPLOADS_DIR).sort();
+}
+
+function makeVenuePhotoBlob() {
+  const png = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=',
+    'base64'
+  );
+  return new Blob([png], { type: 'image/png' });
+}
+
+function postVenueFormData(url, form, cookie) {
+  return nativeFetch(url, {
+    method: 'POST',
+    headers: cookie ? { cookie } : {},
+    body: form,
+    redirect: 'manual'
+  });
+}
+
+test('multipart venue create without a photo succeeds with _csrf form field and no CSRF header', async () => {
+  const cookie = await signInAsAdmin();
+  const csrfToken = await fetchLocationsCsrfToken(cookie);
+
+  const form = new FormData();
+  form.set('_csrf', csrfToken);
+  form.set('name', 'Multipart Hall');
+  form.set('address', '456 Multipart Ave\nDunedin, FL 34698');
+
+  const response = await postVenueFormData(`${baseUrl}/admin/locations`, form, cookie);
+
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get('location'), '/admin/locations');
+  const location = db.prepare('SELECT * FROM locations WHERE name = ?').get('Multipart Hall');
+  assert.ok(location);
+  assert.equal(location.address, '456 Multipart Ave\nDunedin, FL 34698');
+  assert.equal(location.location_image, null);
+  assert.deepEqual(listUploadedFiles(), []);
+});
+
+test('multipart venue create with a valid image upload succeeds and stores the file', async () => {
+  const cookie = await signInAsAdmin();
+  const csrfToken = await fetchLocationsCsrfToken(cookie);
+
+  const form = new FormData();
+  form.set('_csrf', csrfToken);
+  form.set('name', 'Photo Hall');
+  form.set('address', '789 Photo Blvd\nDunedin, FL 34698');
+  form.set('location_image', makeVenuePhotoBlob(), 'venue.png');
+
+  const response = await postVenueFormData(`${baseUrl}/admin/locations`, form, cookie);
+
+  assert.equal(response.status, 302);
+  const location = db.prepare('SELECT * FROM locations WHERE name = ?').get('Photo Hall');
+  assert.ok(location);
+  assert.match(location.location_image, /^location_image-.*\.png$/);
+  assert.equal(fs.existsSync(path.join(process.env.UPLOADS_DIR, location.location_image)), true);
+  assert.deepEqual(listUploadedFiles(), [location.location_image]);
+});
+
+test('multipart venue update without a photo succeeds', async () => {
+  const cookie = await signInAsAdmin();
+  const location = insertLocation({ name: 'Before Update Hall' });
+  const csrfToken = await fetchLocationsCsrfToken(cookie);
+
+  const form = new FormData();
+  form.set('_csrf', csrfToken);
+  form.set('name', 'After Update Hall');
+  form.set('address', '111 Updated Way\nDunedin, FL 34698');
+
+  const response = await postVenueFormData(
+    `${baseUrl}/admin/locations/${location.id}/update`,
+    form,
+    cookie
+  );
+
+  assert.equal(response.status, 302);
+  const updated = db.prepare('SELECT * FROM locations WHERE id = ?').get(location.id);
+  assert.equal(updated.name, 'After Update Hall');
+  assert.equal(updated.address, '111 Updated Way\nDunedin, FL 34698');
+  assert.equal(updated.location_image, null);
+  assert.deepEqual(listUploadedFiles(), []);
+});
+
+test('multipart venue update with a photo succeeds and stores the file', async () => {
+  const cookie = await signInAsAdmin();
+  const location = insertLocation({ name: 'Old Name Hall' });
+  const csrfToken = await fetchLocationsCsrfToken(cookie);
+
+  const form = new FormData();
+  form.set('_csrf', csrfToken);
+  form.set('name', 'New Photo Hall');
+  form.set('address', location.address);
+  form.set('location_image', makeVenuePhotoBlob(), 'updated-venue.png');
+
+  const response = await postVenueFormData(
+    `${baseUrl}/admin/locations/${location.id}/update`,
+    form,
+    cookie
+  );
+
+  assert.equal(response.status, 302);
+  const updated = db.prepare('SELECT * FROM locations WHERE id = ?').get(location.id);
+  assert.equal(updated.name, 'New Photo Hall');
+  assert.match(updated.location_image, /^location_image-.*\.png$/);
+  assert.equal(fs.existsSync(path.join(process.env.UPLOADS_DIR, updated.location_image)), true);
+  assert.deepEqual(listUploadedFiles(), [updated.location_image]);
+});
+
+test('invalid CSRF token on multipart venue create with a file leaves zero DB rows and zero files', async () => {
+  const cookie = await signInAsAdmin();
+
+  const form = new FormData();
+  form.set('_csrf', 'invalid-token');
+  form.set('name', 'Forged Hall');
+  form.set('address', '1 Forged St\nDunedin, FL 34698');
+  form.set('location_image', makeVenuePhotoBlob(), 'forged.png');
+
+  const response = await postVenueFormData(`${baseUrl}/admin/locations`, form, cookie);
+  const body = await response.text();
+
+  assert.equal(response.status, 403);
+  assert.match(body, /Invalid or missing CSRF token/);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM locations').get().count, 0);
+  assert.deepEqual(listUploadedFiles(), []);
+});
+
+test('invalid CSRF token on multipart venue update with a file leaves DB unchanged and no new files', async () => {
+  const cookie = await signInAsAdmin();
+  const location = insertLocation({ name: 'Unchanged Hall', location_image: 'existing-venue.png' });
+  fs.writeFileSync(path.join(process.env.UPLOADS_DIR, 'existing-venue.png'), 'existing image');
+
+  const form = new FormData();
+  form.set('_csrf', 'invalid-token');
+  form.set('name', 'Forged Update Hall');
+  form.set('address', '2 Forged St\nDunedin, FL 34698');
+  form.set('location_image', makeVenuePhotoBlob(), 'forged-update.png');
+
+  const response = await postVenueFormData(
+    `${baseUrl}/admin/locations/${location.id}/update`,
+    form,
+    cookie
+  );
+
+  assert.equal(response.status, 403);
+  const unchanged = db.prepare('SELECT * FROM locations WHERE id = ?').get(location.id);
+  assert.equal(unchanged.name, 'Unchanged Hall');
+  assert.equal(unchanged.location_image, 'existing-venue.png');
+  assert.deepEqual(listUploadedFiles(), ['existing-venue.png']);
+});
+
+test('invalid venue submission on multipart create with a file leaves zero DB rows and zero files', async () => {
+  const cookie = await signInAsAdmin();
+  const csrfToken = await fetchLocationsCsrfToken(cookie);
+
+  const form = new FormData();
+  form.set('_csrf', csrfToken);
+  form.set('address', '123 Main St\nDunedin, FL 34698');
+  form.set('location_image', makeVenuePhotoBlob(), 'orphan.png');
+  // name intentionally missing
+
+  const response = await postVenueFormData(`${baseUrl}/admin/locations`, form, cookie);
+
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get('location'), '/admin/locations');
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM locations').get().count, 0);
+  assert.deepEqual(listUploadedFiles(), []);
+
+  const page = await nativeFetch(`${baseUrl}/admin/locations`, { headers: { cookie } });
+  assert.match(await page.text(), /Location name and address are required\./);
+});
+
+test('invalid venue submission on multipart update with a file leaves DB unchanged and no new files', async () => {
+  const cookie = await signInAsAdmin();
+  const location = insertLocation({ name: 'Keep This Hall', location_image: 'keep-venue.png' });
+  fs.writeFileSync(path.join(process.env.UPLOADS_DIR, 'keep-venue.png'), 'existing image');
+  const csrfToken = await fetchLocationsCsrfToken(cookie);
+
+  const form = new FormData();
+  form.set('_csrf', csrfToken);
+  form.set('name', '');
+  form.set('address', '');
+  form.set('location_image', makeVenuePhotoBlob(), 'should-not-stay.png');
+
+  const response = await postVenueFormData(
+    `${baseUrl}/admin/locations/${location.id}/update`,
+    form,
+    cookie
+  );
+
+  assert.equal(response.status, 302);
+  const unchanged = db.prepare('SELECT * FROM locations WHERE id = ?').get(location.id);
+  assert.equal(unchanged.name, 'Keep This Hall');
+  assert.equal(unchanged.location_image, 'keep-venue.png');
+  assert.deepEqual(listUploadedFiles(), ['keep-venue.png']);
+});
+
+test('multer rejects a non-image venue upload with a flash redirect and no DB row or file', async () => {
+  const cookie = await signInAsAdmin();
+  const csrfToken = await fetchLocationsCsrfToken(cookie);
+
+  const form = new FormData();
+  form.set('_csrf', csrfToken);
+  form.set('name', 'Text File Hall');
+  form.set('address', '9 Text St\nDunedin, FL 34698');
+  form.set('location_image', new Blob(['not an image'], { type: 'text/plain' }), 'notes.txt');
+
+  const response = await postVenueFormData(`${baseUrl}/admin/locations`, form, cookie);
+
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get('location'), '/admin/locations');
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM locations').get().count, 0);
+  assert.deepEqual(listUploadedFiles(), []);
+
+  const page = await nativeFetch(`${baseUrl}/admin/locations`, { headers: { cookie } });
+  assert.match(await page.text(), /Only image files are allowed\./);
+});
+
+test('multer rejects an over-8MB venue upload with a flash redirect and no DB row or file', async () => {
+  const cookie = await signInAsAdmin();
+  const csrfToken = await fetchLocationsCsrfToken(cookie);
+
+  const form = new FormData();
+  form.set('_csrf', csrfToken);
+  form.set('name', 'Huge Hall');
+  form.set('address', '10 Huge St\nDunedin, FL 34698');
+  form.set(
+    'location_image',
+    new Blob([new Uint8Array(8 * 1024 * 1024 + 1)], { type: 'image/png' }),
+    'huge.png'
+  );
+
+  const response = await postVenueFormData(`${baseUrl}/admin/locations`, form, cookie);
+
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get('location'), '/admin/locations');
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM locations').get().count, 0);
+  assert.deepEqual(listUploadedFiles(), []);
+
+  const page = await nativeFetch(`${baseUrl}/admin/locations`, { headers: { cookie } });
+  assert.match(await page.text(), /too large/);
+});
+
+test('multer rejection with an invalid CSRF token returns 403 after cleanup, no DB row or file', async () => {
+  const cookie = await signInAsAdmin();
+
+  const form = new FormData();
+  form.set('_csrf', 'invalid-token');
+  form.set('name', 'Forged Bad File Hall');
+  form.set('address', '11 Forged St\nDunedin, FL 34698');
+  form.set('location_image', new Blob(['not an image'], { type: 'text/plain' }), 'forged.txt');
+
+  const response = await postVenueFormData(`${baseUrl}/admin/locations`, form, cookie);
+  const body = await response.text();
+
+  assert.equal(response.status, 403);
+  assert.match(body, /Invalid or missing CSRF token/);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM locations').get().count, 0);
+  assert.deepEqual(listUploadedFiles(), []);
+});
+
+test('unauthenticated multipart venue create writes no file and creates no DB row', async () => {
+  const form = new FormData();
+  form.set('_csrf', 'anything');
+  form.set('name', 'Anonymous Hall');
+  form.set('address', '3 Anonymous St\nDunedin, FL 34698');
+  form.set('location_image', makeVenuePhotoBlob(), 'anonymous.png');
+
+  const response = await postVenueFormData(`${baseUrl}/admin/locations`, form, null);
+
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get('location'), '/admin');
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM locations').get().count, 0);
+  assert.deepEqual(listUploadedFiles(), []);
+});
+
+test('multipart requests to non-multipart admin routes keep strict pre-parse CSRF validation', async () => {
+  const cookie = await signInAsAdmin();
+  const location = insertLocation({ name: 'Strict Delete Hall' });
+
+  const form = new FormData();
+  form.set('_csrf', 'invalid-token');
+  form.set('name', location.name);
+
+  const response = await postVenueFormData(
+    `${baseUrl}/admin/locations/${location.id}/delete`,
+    form,
+    cookie
+  );
+
+  assert.equal(response.status, 403);
+  assert.ok(db.prepare('SELECT * FROM locations WHERE id = ?').get(location.id));
+});
+
 test('stats page shows a placeholder instead of 1.0 for participants with no responses', async () => {
   insertParticipant();
   insertEvent();
@@ -2825,6 +4156,116 @@ test('events admin page shows the recurring schedule and recorded events', async
   assert.match(body, /create-modal-\d{4}-\d{2}-\d{2}/);
   assert.match(body, /Event Notes/);
   assert.doesNotMatch(body, /Create from dashboard/);
+});
+
+test('events schedule reconciles every non-test game by its actual date (UX-08)', async () => {
+  insertLocation({ name: 'Harbor Hall' });
+
+  const now = new Date();
+  const todayKey = [
+    now.getFullYear(),
+    String(now.getMonth() + 1).padStart(2, '0'),
+    String(now.getDate()).padStart(2, '0')
+  ].join('-');
+  const fourthSaturdayForOffset = offset => {
+    const month = new Date(now.getFullYear(), now.getMonth() + offset, 1);
+    return getFourthSaturdayDateKey(month.getFullYear(), month.getMonth());
+  };
+  const addDays = (dateKey, days) => {
+    const [year, month, day] = dateKey.split('-').map(Number);
+    const date = new Date(year, month - 1, day + days, 12);
+    return [
+      date.getFullYear(),
+      String(date.getMonth() + 1).padStart(2, '0'),
+      String(date.getDate()).padStart(2, '0')
+    ].join('-');
+  };
+
+  let upcomingOffset = 0;
+  while (fourthSaturdayForOffset(upcomingOffset) < todayKey) upcomingOffset += 1;
+
+  const ordinaryDate = fourthSaturdayForOffset(upcomingOffset);
+  const sundayMonthSaturday = fourthSaturdayForOffset(upcomingOffset + 1);
+  const sundayDate = addDays(sundayMonthSaturday, 1);
+  const sharedSaturday = fourthSaturdayForOffset(upcomingOffset + 2);
+  const pastGapDate = fourthSaturdayForOffset(upcomingOffset - 1);
+  const pastOffPatternDate = addDays(pastGapDate, -13);
+
+  insertEvent({ title: 'UX08 Upcoming Ordinary Game', event_date: ordinaryDate });
+  insertEvent({ title: 'UX08 Upcoming Sunday Game', event_date: sundayDate });
+  insertEvent({ title: 'UX08 Shared Saturday Game A', event_date: sharedSaturday });
+  insertEvent({ title: 'UX08 Shared Saturday Game B', event_date: sharedSaturday });
+  insertEvent({ title: 'UX08 Past Off Pattern Game', event_date: pastOffPatternDate });
+  insertEvent({ title: '[TEST] UX08 Hidden Test Game', event_date: sharedSaturday });
+
+  const cookie = await signInAsAdmin();
+  const response = await request(`${baseUrl}/admin/events`, {
+    headers: { cookie }
+  });
+  const body = await response.text();
+
+  assert.equal(response.status, 200);
+
+  const countOccurrences = needle => (
+    body.match(new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g')) || []
+  ).length;
+
+  // Every real non-test game appears exactly once; the [TEST] game is excluded.
+  for (const title of [
+    'UX08 Upcoming Ordinary Game',
+    'UX08 Upcoming Sunday Game',
+    'UX08 Shared Saturday Game A',
+    'UX08 Shared Saturday Game B',
+    'UX08 Past Off Pattern Game'
+  ]) {
+    assert.equal(countOccurrences(title), 1, `${title} should appear exactly once`);
+  }
+  assert.equal(countOccurrences('[TEST] UX08 Hidden Test Game'), 0);
+  assert.doesNotMatch(body, /\[TEST\] UX08/);
+
+  // Each game (and empty suggested slot) is anchored to its actual dateKey.
+  for (const dateKey of [
+    ordinaryDate,
+    sundayMonthSaturday,
+    sundayDate,
+    sharedSaturday,
+    pastGapDate,
+    pastOffPatternDate
+  ]) {
+    assert.ok(body.includes(`id="scheduled-${dateKey}"`), `missing scheduled entry for ${dateKey}`);
+  }
+
+  // Upcoming bookings sit in the upcoming section; the past booking in history.
+  const [upcomingSection, pastSection = ''] = body.split('Past Event History');
+  assert.match(upcomingSection, /UX08 Upcoming Ordinary Game/);
+  assert.match(upcomingSection, /UX08 Upcoming Sunday Game/);
+  assert.match(upcomingSection, /UX08 Shared Saturday Game A/);
+  assert.match(upcomingSection, /UX08 Shared Saturday Game B/);
+  assert.doesNotMatch(upcomingSection, /UX08 Past Off Pattern Game/);
+  assert.match(pastSection, /UX08 Past Off Pattern Game/);
+  assert.doesNotMatch(pastSection, /UX08 Upcoming Ordinary Game/);
+
+  // The Sunday month shows both its empty suggested Saturday and the booking.
+  const suggestedIndex = body.indexOf(`id="scheduled-${sundayMonthSaturday}"`);
+  const sundayIndex = body.indexOf(`id="scheduled-${sundayDate}"`);
+  assert.ok(suggestedIndex >= 0 && sundayIndex > suggestedIndex);
+  assert.match(body.slice(suggestedIndex, sundayIndex), /Suggested date \(no game booked\)/);
+  assert.match(body.slice(sundayIndex, sundayIndex + 2000), /UX08 Upcoming Sunday Game/);
+
+  // The empty suggested slot keeps its working UX-01 create modal wiring.
+  assert.ok(body.includes(`data-scheduled-create-open="${sundayMonthSaturday}"`));
+  assert.ok(body.includes(`data-scheduled-create-modal="${sundayMonthSaturday}"`));
+  assert.ok(body.includes(`data-scheduled-create-close="${sundayMonthSaturday}"`));
+
+  // Historical empties use neutral wording only.
+  assert.match(body, /No game recorded/);
+  assert.doesNotMatch(body, /Missing record/);
+  const pastGapIndex = body.indexOf(`id="scheduled-${pastGapDate}"`);
+  const pastOffPatternIndex = body.indexOf(`id="scheduled-${pastOffPatternDate}"`);
+  assert.ok(pastGapIndex >= 0 && pastOffPatternIndex > pastGapIndex);
+  assert.match(body.slice(pastGapIndex, pastOffPatternIndex), /No game recorded/);
+
+  assert.doesNotMatch(body, /\son[a-z]+\s*=/i);
 });
 
 test('dashboard defaults to the nearest upcoming production event', async () => {
@@ -2944,4 +4385,264 @@ test('quick-create from the events schedule returns to the scheduled entry inste
     location_id: location.id,
     arrival_notes: 'Use the side entrance.'
   });
+});
+
+test('UX-07 edit validation preserves the new arrival note and attempted slug and opens Optional link settings', async () => {
+  const location = insertLocation({ name: 'Harbor Hall' });
+  const event = insertEvent({
+    title: 'Original Title',
+    event_date: '2999-05-23',
+    location_id: location.id,
+    location_name: 'Harbor Hall',
+    arrival_notes: 'Original note.',
+    notes: 'Original note.',
+    is_published: 0
+  });
+  const cookie = await signInAsAdmin();
+
+  const response = await request(`${baseUrl}/admin/event/${event.id}/update`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      cookie
+    },
+    body: new URLSearchParams({
+      title: 'Updated Title',
+      public_slug: 'x',
+      event_date: '2999-05-23',
+      location_id: String(location.id),
+      start_time: '17:30',
+      end_time: '20:30',
+      arrival_notes: 'Updated arrival note for everyone.',
+      is_published: '1',
+      show_public_roster: '1'
+    }),
+    redirect: 'manual'
+  });
+
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get('location'), `/admin/event/${event.id}/edit`);
+  assert.deepEqual(
+    db.prepare('SELECT title, public_slug, arrival_notes FROM events WHERE id = ?').get(event.id),
+    { title: 'Original Title', public_slug: null, arrival_notes: 'Original note.' }
+  );
+
+  const pageResponse = await request(`${baseUrl}/admin/event/${event.id}/edit`, {
+    headers: { cookie }
+  });
+  const body = await pageResponse.text();
+
+  assert.equal(pageResponse.status, 200);
+  assert.match(body, /Custom event-page link ending must be 3-80 characters/);
+  assert.match(body, /role="alert" class="form-field-error">Custom event-page link ending must be 3-80/);
+  assert.match(body, /Updated arrival note for everyone\./);
+  assert.match(body, /name="public_slug"[^>]*value="x"/);
+  assert.match(body, /value="Updated Title"/);
+  assert.match(body, /<details[^>]*\bopen\b[^>]*>\s*<summary>Optional link settings<\/summary>/);
+  assert.match(body, /Custom event-page link ending/);
+  assert.doesNotMatch(body, /Public URL slug/);
+
+  const order = ['name="event_date"', 'name="location_id"', 'name="start_time"', 'name="end_time"', 'name="title"', 'name="arrival_notes"', 'name="public_slug"']
+    .map(marker => body.indexOf(marker));
+  assert.ok(order.every(index => index >= 0), `missing form marker in ${order}`);
+  assert.deepEqual(order, [...order].sort((a, b) => a - b));
+
+  assert.match(body, /invited guests who opened their personal RSVP link/);
+  assert.match(body, /does not send email invitations/);
+  assert.match(body, /uninvited visitors cannot open the event page/);
+  assert.match(body, /hide attendee names on the event page/);
+  assert.match(body, /attendee names on the event page\. Leave unchecked to hide attendee names/);
+
+  // The session draft is cleared on render: a fresh visit shows saved values.
+  const secondResponse = await request(`${baseUrl}/admin/event/${event.id}/edit`, {
+    headers: { cookie }
+  });
+  const secondBody = await secondResponse.text();
+  assert.equal(secondResponse.status, 200);
+  assert.doesNotMatch(secondBody, /name="public_slug"[^>]*value="x"/);
+  assert.match(secondBody, /Original note\./);
+});
+
+test('UX-07 create validation preserves entered values, shows the future-draft rule, and reopens the create form', async () => {
+  const location = insertLocation({ name: 'Harbor Hall' });
+  const cookie = await signInAsAdmin();
+
+  const response = await request(`${baseUrl}/admin/event`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      cookie
+    },
+    body: new URLSearchParams({
+      title: 'Preserved Future Game',
+      public_slug: 'x',
+      event_date: '2999-05-23',
+      location_id: String(location.id),
+      start_time: '17:30',
+      end_time: '20:30',
+      arrival_notes: 'Bring snacks to share.',
+      is_published: '1',
+      show_public_roster: '1'
+    }),
+    redirect: 'manual'
+  });
+
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get('location'), '/admin/dashboard');
+  assert.equal(
+    db.prepare('SELECT COUNT(*) AS count FROM events WHERE title = ?').get('Preserved Future Game').count,
+    0
+  );
+
+  const pageResponse = await request(`${baseUrl}/admin/dashboard`, {
+    headers: { cookie }
+  });
+  const body = await pageResponse.text();
+
+  assert.equal(pageResponse.status, 200);
+  assert.match(body, /Custom event-page link ending must be 3-80 characters/);
+  assert.match(body, /New future games start as drafts until you review and publish them\./);
+  assert.match(body, /id="create-form"[^>]*style="display:block/);
+
+  const createSection = body.slice(body.indexOf('id="create-form"'));
+  const order = ['name="event_date"', 'name="location_id"', 'name="start_time"', 'name="end_time"', 'name="title"', 'name="arrival_notes"', 'name="public_slug"']
+    .map(marker => createSection.indexOf(marker));
+  assert.ok(order.every(index => index >= 0), `missing create-form marker in ${order}`);
+  assert.deepEqual(order, [...order].sort((a, b) => a - b));
+
+  assert.match(createSection, /value="Preserved Future Game"/);
+  assert.match(createSection, /name="event_date"[^>]*value="2999-05-23"/);
+  assert.match(createSection, new RegExp(`<option\\s+value="${location.id}"\\s+selected`));
+  assert.match(createSection, /name="start_time"[^>]*value="17:30"/);
+  assert.match(createSection, /name="end_time"[^>]*value="20:30"/);
+  assert.match(createSection, /Bring snacks to share\./);
+  assert.match(createSection, /name="show_public_roster"[^>]*checked/);
+  assert.match(createSection, /name="is_published"[^>]*checked/);
+  assert.match(createSection, /name="public_slug"[^>]*value="x"/);
+  assert.match(createSection, /<details[^>]*\bopen\b[^>]*>\s*<summary>Optional link settings<\/summary>/);
+  assert.match(createSection, /does not send email invitations/);
+  assert.doesNotMatch(createSection, /Public URL slug/);
+
+  const secondResponse = await request(`${baseUrl}/admin/dashboard`, {
+    headers: { cookie }
+  });
+  const secondBody = await secondResponse.text();
+  assert.match(secondBody, /id="create-form"[^>]*style="display:none/);
+  assert.doesNotMatch(secondBody.slice(secondBody.indexOf('id="create-form"')), /name="public_slug"[^>]*value="x"/);
+});
+
+test('UX-07 schedule quick-create validation preserves the arrival note in the reopened modal', async () => {
+  insertLocation({ name: 'Harbor Hall' });
+  const dateKey = getNextScheduledDateKey();
+  const cookie = await signInAsAdmin();
+
+  const response = await request(`${baseUrl}/admin/event`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      cookie
+    },
+    body: new URLSearchParams({
+      return_to: 'events',
+      title: 'Dunedin Euchre Night',
+      public_slug: '',
+      event_date: dateKey,
+      location_id: '',
+      start_time: '18:00',
+      end_time: '21:00',
+      arrival_notes: 'Side entrance note for schedule.'
+    }),
+    redirect: 'manual'
+  });
+
+  assert.equal(response.status, 302);
+  assert.equal(
+    response.headers.get('location'),
+    `/admin/events?createDate=${dateKey}#scheduled-${dateKey}`
+  );
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM events').get().count, 0);
+
+  const pageResponse = await request(`${baseUrl}/admin/events?createDate=${dateKey}`, {
+    headers: { cookie }
+  });
+  const body = await pageResponse.text();
+
+  assert.equal(pageResponse.status, 200);
+  assert.match(body, /Title, date, location, and start\/end time are required\./);
+  assert.match(body, /New future games start as drafts until you review and publish them\./);
+
+  const modalSection = body.slice(body.indexOf(`id="create-modal-${dateKey}"`));
+  assert.match(modalSection, /Side entrance note for schedule\./);
+  assert.match(modalSection, /role="alert" class="form-field-error">Choose a saved location\./);
+});
+
+test('UX-07 future creation still saves as draft, editing can publish, and clean guests get 404 until their RSVP link', async () => {
+  const location = insertLocation({ name: 'Harbor Hall' });
+  const participant = insertParticipant({
+    name: 'Guest Ava',
+    email: 'ava.ux07@example.com',
+    rsvp_token: 'ux07-ava-token'
+  });
+  const cookie = await signInAsAdmin();
+
+  const createResponse = await request(`${baseUrl}/admin/event`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      cookie
+    },
+    body: new URLSearchParams({
+      title: 'UX07 Future Game',
+      public_slug: 'ux07-future-game',
+      event_date: '2999-05-23',
+      location_id: String(location.id),
+      start_time: '18:00',
+      end_time: '21:00',
+      arrival_notes: 'Planning ahead.',
+      is_published: '1'
+    }),
+    redirect: 'manual'
+  });
+
+  assert.equal(createResponse.status, 302);
+  const created = db.prepare('SELECT id, is_published FROM events WHERE title = ?').get('UX07 Future Game');
+  assert.equal(created.is_published, 0);
+
+  const updateResponse = await request(`${baseUrl}/admin/event/${created.id}/update`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      cookie
+    },
+    body: new URLSearchParams({
+      title: 'UX07 Future Game',
+      public_slug: 'ux07-future-game',
+      event_date: '2999-05-23',
+      location_id: String(location.id),
+      start_time: '18:00',
+      end_time: '21:00',
+      arrival_notes: 'Planning ahead.',
+      is_published: '1'
+    }),
+    redirect: 'manual'
+  });
+
+  assert.equal(updateResponse.status, 302);
+  const published = db.prepare('SELECT * FROM events WHERE id = ?').get(created.id);
+  assert.equal(published.is_published, 1);
+
+  const cleanResponse = await request(`${baseUrl}/e/ux07-future-game`);
+  assert.equal(cleanResponse.status, 404);
+
+  const rsvpResponse = await request(`${baseUrl}${buildRsvpPath(participant, published)}`);
+  assert.equal(rsvpResponse.status, 200);
+  const inviteCookie = getSessionCookie(rsvpResponse);
+  assert.ok(inviteCookie);
+
+  const eventResponse = await request(`${baseUrl}/e/ux07-future-game`, {
+    headers: { cookie: inviteCookie }
+  });
+  const eventBody = await eventResponse.text();
+  assert.equal(eventResponse.status, 200);
+  assert.match(eventBody, /UX07 Future Game/);
 });

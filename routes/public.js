@@ -178,7 +178,8 @@ function renderRsvpPage(res, participant, event) {
     eventTitle: getEventTitle(event),
     arrivalNotes: getArrivalNotes(event),
     publicEventPath: isEventPublished(event) ? buildPublicEventPath(event) : null,
-    rsvpPath: buildRsvpPath(participant, event)
+    rsvpPath: buildRsvpPath(participant, event),
+    previewMode: false
   });
 }
 

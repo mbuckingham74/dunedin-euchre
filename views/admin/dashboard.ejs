@@ -14,7 +14,9 @@
   <div class="admin-content">
 
     <% if (flash) { %>
-      <div class="flash-msg"><%= flash %></div>
+      <% const flashMessage = typeof flash === 'string' ? flash : flash.message; %>
+      <% const flashTone = flash && flash.type === 'error' ? ' flash-msg-error' : ''; %>
+      <div class="flash-msg<%= flashTone %>"<% if (flashTone) { %> role="alert"<% } %>><%= flashMessage %></div>
     <% } %>
 
     <img src="/images/dunedin-logo-transparent.png" alt="Dunedin Euchre" class="dashboard-logo">
@@ -48,7 +50,6 @@
         <% if (event) { %>
           <% const publicPath = buildPublicEventPath(event); %>
           <% const arrivalNotes = getArrivalNotes(event); %>
-          <% const respondedCount = counts.yes + counts.maybe + counts.no; %>
 
           <div class="dashboard-current-shell">
             <div class="dashboard-current-summary">
@@ -61,7 +62,7 @@
                 <span class="status-pill <%= isPublicRosterVisible(event) ? 'pill-yes' : 'pill-none' %>">
                   <%= isPublicRosterVisible(event) ? 'Names visible' : 'Names hidden' %>
                 </span>
-                <span class="status-pill pill-none"><%= respondedCount %> responded</span>
+                <span class="status-pill pill-none"><%= formatAddressReplySummary(counts) %></span>
               </div>
             </div>
 
@@ -88,7 +89,7 @@
                 <% if (isEventPublished(event)) { %>
                   <a href="<%= publicPath %>" target="_blank" rel="noopener noreferrer" class="rsvp-link-preview"><%= baseUrl + publicPath %></a>
                 <% } else { %>
-                  <p class="dashboard-detail-meta">Draft only. Publish the event to make the event page available to invited guests.</p>
+                  <p class="dashboard-detail-meta">Draft only. Publish the event page to make it available to invited guests who opened their personal RSVP link (and admins). Publishing does not send invitations, and uninvited visitors cannot open it.</p>
                 <% } %>
 
                 <% if (event.public_slug) { %>
@@ -131,7 +132,7 @@
               <form
                 method="POST"
                 action="/admin/event/<%= event.id %>/delete"
-                onsubmit="return confirm('Delete this event and all of its RSVP responses? This cannot be undone.')"
+                data-confirm="Delete this event and all of its RSVP responses? This cannot be undone."
               >
                 <input type="hidden" name="_csrf" value="<%= _csrf %>">
                 <button type="submit" class="btn-secondary btn-danger">Delete event</button>
@@ -156,11 +157,11 @@
         </div>
 
         <div class="dashboard-action-stack">
-          <button type="button" class="btn-primary dashboard-action-button" onclick="toggleForm('create-form')">+ New Event</button>
+          <button type="button" class="btn-primary dashboard-action-button" data-form-toggle="create-form" aria-controls="create-form" aria-expanded="<%= createFormVisible ? 'true' : 'false' %>">+ New Event</button>
           <a href="/admin/events" class="btn-secondary dashboard-action-button">Open Schedule</a>
           <a href="/admin/notifications" class="btn-secondary dashboard-action-button">Email Notifications</a>
           <a href="/admin/testing" class="btn-secondary dashboard-action-button">Open Testing</a>
-          <a href="/admin/participants" class="btn-secondary dashboard-action-button">Manage Roster</a>
+          <a href="<%= event ? `/admin/participants?eventId=${event.id}` : '/admin/participants' %>" class="btn-secondary dashboard-action-button">Manage Roster</a>
           <a href="/admin/locations" class="btn-secondary dashboard-action-button">Manage Locations</a>
           <% if (event && isEventPublished(event)) { %>
             <a href="<%= buildPublicEventPath(event) %>" target="_blank" rel="noopener noreferrer" class="btn-secondary dashboard-action-button">Open Current Event Page</a>
@@ -178,15 +179,17 @@
 
         <% if (event) { %>
           <div class="admin-counts dashboard-counts">
-            <div class="admin-count-box count-yes"><span class="count-num"><%= counts.yes %></span><span class="count-lbl">Yes</span></div>
-            <div class="admin-count-box count-maybe"><span class="count-num"><%= counts.maybe %></span><span class="count-lbl">Maybe</span></div>
-            <div class="admin-count-box count-no"><span class="count-num"><%= counts.no %></span><span class="count-lbl">No</span></div>
-            <div class="admin-count-box count-none"><span class="count-num"><%= counts.none %></span><span class="count-lbl">No response</span></div>
+            <div class="admin-count-box count-yes"><span class="count-num"><%= counts.yes %></span><span class="count-lbl">Coming (people)</span></div>
+            <div class="admin-count-box count-maybe"><span class="count-num"><%= counts.maybe %></span><span class="count-lbl">Maybe (people)</span></div>
+            <div class="admin-count-box count-no"><span class="count-num"><%= counts.no %></span><span class="count-lbl">Declined (people)</span></div>
+            <div class="admin-count-box count-none"><span class="count-num"><%= counts.none %></span><span class="count-lbl">No reply (people)</span></div>
           </div>
           <p class="admin-card-note dashboard-summary-note">
-            <strong><%= counts.yes + counts.maybe + counts.no %></strong> of
-            <strong><%= counts.yes + counts.maybe + counts.no + counts.none %></strong>
-            invited player<%= (counts.yes + counts.maybe + counts.no + counts.none) === 1 ? '' : 's' %> have responded.
+            <%- formatPeopleSummary(counts) %>
+          </p>
+          <p class="admin-card-note dashboard-summary-note">
+            People counts reflect today's active list, not who has been invited for this event yet.
+            One household address replying can account for more than one person.
           </p>
         <% } else { %>
           <p class="admin-card-note">Once an event is created, response totals will show here.</p>
@@ -197,13 +200,15 @@
         <div class="card-header">
           <div class="admin-card-header-text">
             <h2 class="card-title">Roster</h2>
-            <p class="admin-card-copy">Everyone currently signed up to receive RSVP invitations.</p>
+            <p class="admin-card-copy">Everyone currently signed up to receive RSVP invitations. This is the ongoing shared list for all games, not a single event.</p>
           </div>
         </div>
 
         <% if (inviteParticipants.length > 0) { %>
           <p class="admin-card-note dashboard-summary-note">
-            <strong><%= inviteParticipants.length %></strong> active participant<%= inviteParticipants.length === 1 ? '' : 's' %> will receive event invites.
+            <strong><%= activeAudience.addressCount %> active addresses</strong> ·
+            <strong><%= formatPeopleLabel(activeAudience.peopleCount) %></strong> on today's active list.
+            These addresses will receive event invites when invites are sent.
           </p>
           <div class="dashboard-mini-list">
             <% rosterPreview.forEach(function(participant) { %>
@@ -214,7 +219,7 @@
             <% }); %>
           </div>
           <% if (inviteParticipants.length > rosterPreview.length) { %>
-            <p class="admin-card-note" style="margin-top:0.85rem;">+ <%= inviteParticipants.length - rosterPreview.length %> more on the roster.</p>
+            <p class="admin-card-note" style="margin-top:0.85rem;">+ <%= inviteParticipants.length - rosterPreview.length %> more addresses on the roster.</p>
           <% } %>
         <% } else { %>
           <p class="admin-card-note">No one is on the roster yet. Add participants to start sending invitations.</p>
@@ -222,8 +227,8 @@
 
         <div class="admin-actions" style="margin-top:1rem;">
           <a href="/admin/roster" class="btn-secondary">Open Full Roster</a>
-          <a href="/admin/participants" class="btn-secondary">Manage Roster</a>
-          <a href="/admin/participants#add-member" class="btn-secondary">Add Member To Roster</a>
+          <a href="<%= event ? `/admin/participants?eventId=${event.id}` : '/admin/participants' %>" class="btn-secondary">Manage Roster</a>
+          <a href="<%= event ? `/admin/participants?eventId=${event.id}#add-member` : '/admin/participants#add-member' %>" class="btn-secondary">Add Member To Roster</a>
         </div>
       </section>
 
@@ -338,7 +343,7 @@
       </section>
     </div>
 
-    <section id="create-form" class="card admin-card dashboard-form-card" style="display:none;margin-top:1.5rem;">
+    <section id="create-form" class="card admin-card dashboard-form-card" style="display:<%= createFormVisible ? 'block' : 'none' %>;margin-top:1.5rem;">
       <div class="card-header">
         <div class="admin-card-header-text">
           <h2 class="card-title">Create New Event</h2>
@@ -348,10 +353,10 @@
 
       <form method="POST" action="/admin/event">
         <input type="hidden" name="_csrf" value="<%= _csrf %>">
-        <%- include('../partials/event-form', { event: null, locations: locations }) %>
+        <%- include('../partials/event-form', { event: createFormEvent, locations: locations, fieldErrors: createFormFieldErrors, isCreateForm: true }) %>
         <div class="admin-actions" style="margin-top:1rem;">
           <button type="submit" class="btn-primary">Create Event</button>
-          <button type="button" class="btn-secondary" onclick="toggleForm('create-form')">Cancel</button>
+          <button type="button" class="btn-secondary" data-form-toggle="create-form" aria-controls="create-form" aria-expanded="<%= createFormVisible ? 'true' : 'false' %>">Cancel</button>
         </div>
       </form>
     </section>
@@ -359,18 +364,6 @@
   </div>
 </main>
 
-<script>
-function toggleForm(id) {
-  const el = document.getElementById(id);
-  if (el.style.display === 'none') {
-    el.style.display = 'block';
-    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  } else {
-    el.style.display = 'none';
-  }
-}
-
-</script>
 <script src="<%= assetPath('/js/admin.js') %>"></script>
 </body>
 </html>

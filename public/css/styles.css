@@ -180,6 +180,14 @@ body.modal-open {
   font-size: 1.65rem;
   opacity: 0.8;
 }
+.preview-mode-banner {
+  background: var(--french-blue);
+  color: #fff;
+  text-align: center;
+  font-size: 0.9rem;
+  font-weight: 600;
+  padding: 0.5rem 1rem;
+}
 
 /* ── Cards ───────────────────────────────────────────────── */
 .card {
@@ -613,6 +621,7 @@ body.modal-open {
 .count-yes   { background: var(--yes-bg); color: var(--yes-text); }
 .count-no    { background: var(--no-bg); color: var(--no-text); }
 .count-maybe { background: var(--maybe-bg); color: var(--maybe-text); }
+.count-unknown { background: var(--maybe-bg); color: var(--maybe-text); }
 .count-none  { background: var(--gray-100); color: var(--gray-500); }
 
 .roster-list {
@@ -694,6 +703,7 @@ body.modal-open {
 .pill-yes   { background: var(--yes-bg); color: var(--yes-text); }
 .pill-no    { background: var(--no-bg); color: var(--no-text); }
 .pill-maybe { background: var(--maybe-bg); color: var(--maybe-text); }
+.pill-unknown { background: var(--maybe-bg); color: var(--maybe-text); box-shadow: inset 0 0 0 1px var(--maybe-text); }
 .pill-none  { background: var(--gray-100); color: var(--gray-400); }
 
 /* ── Admin nav ───────────────────────────────────────────── */
@@ -1155,6 +1165,7 @@ body.modal-open {
 }
 .admin-count-box.count-yes   { background: var(--yes-bg); }
 .admin-count-box.count-maybe { background: var(--maybe-bg); }
+.admin-count-box.count-unknown { background: var(--maybe-bg); box-shadow: inset 0 0 0 1px var(--maybe-text); }
 .admin-count-box.count-no    { background: var(--no-bg); }
 .admin-count-box.count-none  { background: var(--gray-100); }
 .count-num {
@@ -1164,6 +1175,7 @@ body.modal-open {
 }
 .admin-count-box.count-yes   .count-num { color: var(--yes-text); }
 .admin-count-box.count-maybe .count-num { color: var(--maybe-text); }
+.admin-count-box.count-unknown .count-num { color: var(--maybe-text); }
 .admin-count-box.count-no    .count-num { color: var(--no-text); }
 .admin-count-box.count-none  .count-num { color: var(--gray-500); }
 .count-lbl { font-size: 0.85rem; color: var(--gray-500); font-family: system-ui, sans-serif; }
@@ -1375,6 +1387,22 @@ body.modal-open {
   align-items: flex-start;
   gap: 0.5rem;
 }
+.participant-event-banner {
+  margin-bottom: 1rem;
+  padding: 0.9rem 1rem;
+  border-radius: 10px;
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  background: rgba(251, 191, 36, 0.14);
+  color: var(--gray-700);
+  font-family: system-ui, sans-serif;
+}
+.participant-action-scope {
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--gray-500);
+}
 .admin-email-link {
   color: var(--blue);
   word-break: break-all;
@@ -1459,6 +1487,24 @@ input[type="file"].form-input { padding: 0.4rem; }
   margin: 0.45rem 0 0;
   font-size: 0.9rem;
   color: var(--gray-500);
+}
+.form-field-error {
+  margin: 0.45rem 0 0;
+  font-size: 0.9rem;
+  color: var(--danger-text);
+}
+.event-form-details {
+  border: 1px solid var(--gray-200);
+  border-radius: 6px;
+  padding: 0.75rem 1rem;
+  background: var(--surface);
+}
+.event-form-details summary {
+  cursor: pointer;
+  font-family: system-ui, sans-serif;
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--gray-700);
 }
 .party-member-group {
   min-width: min(420px, 100%);

@@ -161,8 +161,10 @@ async function sendWithSmtp2go(message, options = {}) {
   }
 
   const requestBody = buildSmtp2goPayload(message);
-  const baseUrl = String(
-    options.baseUrl || process.env.SMTP2GO_API_BASE_URL || SMTP2GO_API_BASE_URL
+  // `apiBaseUrl` is the SMTP2GO API base. A site `baseUrl` option must never
+  // override it (callers pass the website URL as `baseUrl` for link building).
+  const apiBaseUrl = String(
+    options.apiBaseUrl || process.env.SMTP2GO_API_BASE_URL || SMTP2GO_API_BASE_URL
   ).replace(/\/+$/, '');
   const fetchImpl = options.fetchImpl || fetch;
   const timeoutMs = parsePositiveInteger(options.timeoutMs, SMTP2GO_REQUEST_TIMEOUT_MS);
@@ -181,7 +183,7 @@ async function sendWithSmtp2go(message, options = {}) {
 
   let response;
   try {
-    response = await fetchImpl(`${baseUrl}/email/send`, requestOptions);
+    response = await fetchImpl(`${apiBaseUrl}/email/send`, requestOptions);
   } catch (error) {
     const normalized = normalizeProviderError(error, 'smtp2go');
     normalized.ambiguous = true;

@@ -37,9 +37,14 @@
           <strong><%= getReminderStatusLabel(reminderSummary) %></strong><br>
           Default send time:
           <strong><%= formatReminderTimestamp(defaultReminderSchedule.scheduledAt) %></strong>
-          for all invitees who already received the original event invite.
+          for all addresses that already received the original event invite.
         </p>
       </div>
+
+      <p class="admin-card-note dashboard-summary-note" style="margin-bottom:1rem;">
+        This send goes to <strong><%= inviteAudience.sentence %></strong> — one email per address,
+        and a household address may represent more than one person.
+      </p>
 
       <div class="invite-preview-toolbar">
         <a href="<%= editEventPath %>" class="btn-secondary">Back to Edit Event</a>
@@ -48,7 +53,7 @@
         <form
           method="POST"
           action="<%= reminderSchedulePath %>"
-          onsubmit="return confirm('Queue the reminder email for <%= formatReminderTimestamp(defaultReminderSchedule.scheduledAt) %>?')"
+          data-confirm="Queue the reminder email for <%= formatReminderTimestamp(defaultReminderSchedule.scheduledAt) %>?"
         >
           <input type="hidden" name="_csrf" value="<%= _csrf %>">
           <button type="submit" class="btn-secondary">Queue Day-Before Reminder</button>
@@ -56,10 +61,10 @@
         <form
           method="POST"
           action="/admin/event/<%= event.id %>/notify"
-          onsubmit="return confirm('Send RSVP emails now to all <%= inviteParticipants.length %> active <%= inviteParticipants.length === 1 ? 'invitee' : 'invitees' %>?')"
+          data-confirm="Send RSVP emails now to <%= inviteAudience.sentence %>?"
         >
           <input type="hidden" name="_csrf" value="<%= _csrf %>">
-          <button type="submit" class="btn-primary">Confirm and send RSVP to <%= inviteParticipants.length %> <%= inviteParticipants.length === 1 ? 'invitee' : 'invitees' %></button>
+          <button type="submit" class="btn-primary">Confirm and send RSVP to <%= inviteAudience.label %></button>
         </form>
         <p class="dashboard-detail-meta invite-preview-meta">Invites send immediately. Reminder emails queue for the day before at 9:00 AM Eastern Time.</p>
       </div>
@@ -69,13 +74,13 @@
           <div class="card-header">
             <div class="admin-card-header-text">
               <h3 class="card-title">Preview As Invitee</h3>
-              <p class="admin-card-copy">Switch between active invitees if you want to verify a different RSVP page.</p>
+              <p class="admin-card-copy">Switch between active addresses if you want to verify a different RSVP page. Each address is one household invite, which may cover several people.</p>
             </div>
           </div>
 
           <form method="GET" action="/admin/event/<%= event.id %>/invite-preview" class="testing-form-stack">
             <div class="form-group">
-              <label class="form-label">Invitee</label>
+              <label class="form-label">Email address (household invite)</label>
               <select name="participantId" class="form-input">
                 <% inviteParticipants.forEach(function(participant) { %>
                   <option value="<%= participant.id %>" <%= previewParticipant.id === participant.id ? 'selected' : '' %>>

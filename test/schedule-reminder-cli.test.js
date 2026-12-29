@@ -31,10 +31,12 @@ test('reminder CLI recipient selection preserves invite-ID and issue-status rule
   const included = { id: 1, email: 'included@example.com' };
   const issue = { id: 2, email: 'issue@example.com' };
   const noInvite = { id: 3, email: 'missing@example.com' };
+  const unknown = { id: 4, email: 'unknown@example.com' };
   const statuses = [
     { participant: included, emailId: 'smtp2go-id', group: 'delivered' },
     { participant: issue, emailId: 'smtp2go-id-2', group: 'issue' },
-    { participant: noInvite, emailId: null, group: 'missing' }
+    { participant: noInvite, emailId: null, group: 'missing' },
+    { participant: unknown, emailId: 'smtp2go-id-unknown', group: 'unknown' }
   ];
 
   assert.deepEqual(getReminderRecipients(statuses, { includeIssue: false }), [included]);
