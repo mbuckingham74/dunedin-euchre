@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<% const isPreviewMode = typeof previewMode !== 'undefined' && Boolean(previewMode); %>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
@@ -13,7 +14,11 @@
   <meta name="referrer" content="no-referrer">
   <link rel="apple-touch-icon" href="/icons/icon-192.png">
 </head>
-<body class="rsvp-page">
+<body class="rsvp-page"<% if (isPreviewMode) { %> data-preview-mode="true"<% } %>>
+
+<% if (isPreviewMode) { %>
+<div class="preview-mode-banner" role="note">Preview only — changes here are not saved.</div>
+<% } %>
 
 <header class="site-header">
   <div class="header-inner">
@@ -37,7 +42,7 @@
     }) %>
 
     <!-- RSVP Form -->
-    <section class="card rsvp-form-card" id="rsvp-form-section">
+    <section class="card rsvp-form-card" id="rsvp-form-section"<% if (isPreviewMode) { %> data-preview-mode="true"<% } %>>
       <h3 class="form-heading">Your RSVP</h3>
       <p class="greeting">Hi, <strong><%= participant.name %></strong></p>
 
@@ -336,7 +341,8 @@
 
 <script>
   const MY_PID    = <%= participant.id %>;
-  const RSVP_POST_PATH = <%- JSON.stringify(rsvpPath) %>;
+  const RSVP_POST_PATH = <%- JSON.stringify(isPreviewMode ? '' : rsvpPath) %>;
+  const PREVIEW_MODE = <%= isPreviewMode ? 'true' : 'false' %>;
   const CAN_EDIT = <%= canEdit ? 'true' : 'false' %>;
   const PARTY_MEMBERS = <%- JSON.stringify(participantPartyMembers) %>;
   const INITIAL_ATTENDEE_NAMES = <%- JSON.stringify(selectedAttendeeNames) %>;

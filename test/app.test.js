@@ -1158,16 +1158,28 @@ test('admin RSVP override shows a validation error when no valid attendee is sel
   assert.match(redirectedBody, /Choose who is coming before saving this RSVP\./);
 });
 
-test('admin preview route opens the selected participant RSVP page for an event', async () => {
+test('admin preview route renders the guest RSVP page in isolated preview mode', async () => {
   const participant = insertParticipant({
-    name: 'Preview Person',
+    name: 'Pam and Charlie',
     email: 'preview@example.com',
-    rsvp_token: 'preview-token'
+    rsvp_token: 'preview-token',
+    party_members: JSON.stringify(['Pam', 'Charlie'])
   });
   const event = insertEvent({
     title: 'Preview Event',
-    event_date: '2999-04-15'
+    event_date: '2999-04-15',
+    is_published: 1
   });
+  insertResponse(participant.id, event.id, {
+    status: 'yes',
+    comment: 'Pam called in advance.',
+    attendee_names: JSON.stringify(['Pam'])
+  });
+  const responseBefore = db.prepare(`
+    SELECT status, comment, attendee_names, change_count
+    FROM responses
+    WHERE participant_id = ? AND event_id = ?
+  `).get(participant.id, event.id);
   const cookie = await signInAsAdmin();
 
   const response = await request(`${baseUrl}/admin/event/${event.id}/preview?participantId=${participant.id}`, {
@@ -1175,8 +1187,34 @@ test('admin preview route opens the selected participant RSVP page for an event'
     redirect: 'manual'
   });
 
-  assert.equal(response.status, 302);
-  assert.equal(response.headers.get('location'), buildRsvpPath(participant, event));
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('location'), null);
+  assert.equal(response.headers.get('x-frame-options'), 'SAMEORIGIN');
+  const body = await response.text();
+  assert.match(body, /Preview only — changes here are not saved\./);
+  assert.match(body, /data-preview-mode="true"/);
+  assert.match(body, /const PREVIEW_MODE = true;/);
+  assert.match(body, /const RSVP_POST_PATH = "";/);
+  assert.ok(!body.includes(buildRsvpPath(participant, event)));
+  assert.doesNotMatch(body, /RSVP_POST_PATH = "\/rsvp\//);
+  assert.doesNotMatch(body, /action="\/rsvp\//);
+  // Exact guest layout/state is mirrored for the organizer.
+  assert.match(body, /Pam and Charlie/);
+  assert.match(body, /Preview Event/);
+  assert.match(body, /We&#39;ll both attend/);
+  assert.match(body, /Pam will attend/);
+  assert.match(body, /Charlie will attend/);
+  assert.match(body, /Coming: Pam\. Not attending: Charlie\./);
+  assert.match(body, /Pam called in advance\./);
+  // Previewing must not modify the real RSVP.
+  assert.deepEqual(
+    db.prepare(`
+      SELECT status, comment, attendee_names, change_count
+      FROM responses
+      WHERE participant_id = ? AND event_id = ?
+    `).get(participant.id, event.id),
+    responseBefore
+  );
 });
 
 test('admin preview route defaults to the first active participant when none is selected', async () => {
@@ -1197,11 +1235,119 @@ test('admin preview route defaults to the first active participant when none is 
   const cookie = await signInAsAdmin();
 
   const response = await request(`${baseUrl}/admin/event/${event.id}/preview`, {
-    headers: { cookie }
+    headers: { cookie },
+    redirect: 'manual'
   });
 
   assert.equal(response.status, 200);
-  assert.equal(response.url, `${baseUrl}${buildRsvpPath(participant, event)}`);
+  const body = await response.text();
+  assert.match(body, /Preview only — changes here are not saved\./);
+  assert.match(body, /Preview Person/);
+  assert.match(body, /data-preview-mode="true"/);
+  assert.ok(!body.includes(buildRsvpPath(participant, event)));
+  assert.equal(
+    db.prepare('SELECT COUNT(*) AS count FROM responses WHERE participant_id = ? AND event_id = ?')
+      .get(participant.id, event.id).count,
+    0
+  );
+});
+
+test('admin preview route requires admin auth', async () => {
+  const participant = insertParticipant({
+    name: 'Preview Person',
+    email: 'preview@example.com',
+    rsvp_token: 'preview-token'
+  });
+  const event = insertEvent({
+    title: 'Preview Event',
+    event_date: '2999-04-15'
+  });
+
+  const response = await request(`${baseUrl}/admin/event/${event.id}/preview?participantId=${participant.id}`, {
+    redirect: 'manual'
+  });
+
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get('location'), '/admin');
+});
+
+test('guest RSVP save and admin RSVP override still work after previewing', async () => {
+  const participant = insertParticipant({
+    name: 'Preview Person',
+    email: 'preview@example.com',
+    rsvp_token: 'preview-token'
+  });
+  const event = insertEvent({
+    title: 'Preview Event',
+    event_date: '2999-04-15'
+  });
+  const cookie = await signInAsAdmin();
+
+  const previewResponse = await request(`${baseUrl}/admin/event/${event.id}/preview?participantId=${participant.id}`, {
+    headers: { cookie },
+    redirect: 'manual'
+  });
+  assert.equal(previewResponse.status, 200);
+  await previewResponse.text();
+  assert.equal(
+    db.prepare('SELECT COUNT(*) AS count FROM responses WHERE participant_id = ? AND event_id = ?')
+      .get(participant.id, event.id).count,
+    0
+  );
+
+  const guestResponse = await request(`${baseUrl}${buildRsvpPath(participant, event)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status: 'yes', comment: 'Guest saved this.' })
+  });
+  assert.equal(guestResponse.status, 200);
+  assert.deepEqual(
+    db.prepare(`
+      SELECT status, comment
+      FROM responses
+      WHERE participant_id = ? AND event_id = ?
+    `).get(participant.id, event.id),
+    { status: 'yes', comment: 'Guest saved this.' }
+  );
+
+  const pageResponse = await request(`${baseUrl}/admin/participants?eventId=${event.id}`, {
+    headers: { cookie }
+  });
+  const csrfToken = extractCsrfToken(await pageResponse.text());
+  const overrideBody = new URLSearchParams();
+  overrideBody.set('_csrf', csrfToken);
+  overrideBody.set('selected_event_id', String(event.id));
+  overrideBody.set('status', 'maybe');
+  overrideBody.set('comment', 'Admin override note.');
+
+  const overrideResponse = await request(`${baseUrl}/admin/participants/${participant.id}/response`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      cookie
+    },
+    body: overrideBody,
+    redirect: 'manual'
+  });
+
+  assert.equal(overrideResponse.status, 302);
+  assert.deepEqual(
+    db.prepare(`
+      SELECT status, comment
+      FROM responses
+      WHERE participant_id = ? AND event_id = ?
+    `).get(participant.id, event.id),
+    { status: 'maybe', comment: 'Admin override note.' }
+  );
+});
+
+test('rsvp autosave script blocks every save in preview mode', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../public/js/rsvp.js'), 'utf8');
+
+  assert.match(source, /data-preview-mode="true"/);
+  assert.match(source, /isPreviewMode/);
+  assert.match(source, /handlePreviewLocalSave/);
+  assert.ok(source.indexOf('isPreviewMode') < source.indexOf('sameOriginFetch(rsvpPostUrl'));
 });
 
 test('invite preview page shows the invitee view with the final send action', async () => {
@@ -1232,7 +1378,8 @@ test('invite preview page shows the invitee view with the final send action', as
   assert.match(body, /Queue Day-Before Reminder/);
   assert.match(body, /9:00 AM EDT/);
   assert.match(body, /Invite Delivery/);
-  assert.ok(body.includes(`src="${buildRsvpPath(participant, event)}"`));
+  assert.ok(body.includes(`src="/admin/event/${event.id}/preview?participantId=${participant.id}"`));
+  assert.ok(!body.includes(`src="${buildRsvpPath(participant, event)}"`));
   assert.match(body, /Back to Edit Event/);
   assert.match(body, new RegExp(`/admin/event/${event.id}/edit`));
 });

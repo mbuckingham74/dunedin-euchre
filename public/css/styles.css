@@ -180,6 +180,14 @@ body.modal-open {
   font-size: 1.65rem;
   opacity: 0.8;
 }
+.preview-mode-banner {
+  background: var(--french-blue);
+  color: #fff;
+  text-align: center;
+  font-size: 0.9rem;
+  font-weight: 600;
+  padding: 0.5rem 1rem;
+}
 
 /* ── Cards ───────────────────────────────────────────────── */
 .card {

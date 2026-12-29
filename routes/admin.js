@@ -54,7 +54,9 @@ const {
 const {
   buildMonthlyEventHistory,
   getArrivalNotes,
+  getEventStartLabel,
   getEventTitle,
+  hasEventStarted,
   isEventPublished,
   isPublicRosterVisible,
   parsePublicSlugInput
@@ -881,6 +883,25 @@ function buildInvitePreviewPath(eventId, participantId = null) {
     ? `?participantId=${normalizedParticipantId}`
     : '';
   return `/admin/event/${eventId}/invite-preview${query}`;
+}
+
+function buildAdminPreviewPath(eventId, participantId) {
+  return `/admin/event/${eventId}/preview?participantId=${encodeURIComponent(participantId)}`;
+}
+
+function allowSameOriginFraming(res) {
+  res.set('X-Frame-Options', 'SAMEORIGIN');
+  const existingCsp = res.get('Content-Security-Policy');
+  if (existingCsp) {
+    const withoutFrameAncestors = existingCsp
+      .split(';')
+      .map(directive => directive.trim())
+      .filter(directive => directive && !/^frame-ancestors\s/i.test(directive))
+      .join('; ');
+    res.set('Content-Security-Policy', `${withoutFrameAncestors}; frame-ancestors 'self'`);
+  } else {
+    res.set('Content-Security-Policy', "frame-ancestors 'self'");
+  }
 }
 
 function buildInviteStatusPath(eventId) {
@@ -2257,6 +2278,9 @@ router.post('/testing/reset-event', requireAdmin, (req, res) => {
 });
 
 // ── GET /admin/event/:id/preview ────────────────────────────
+// Organizer preview renders the guest RSVP view directly in preview
+// mode behind admin auth. It never redirects to (or embeds) the live
+// guest RSVP URL, so preview interactions cannot overwrite real RSVPs.
 router.get('/event/:id/preview', requireAdmin, (req, res) => {
   const event = getEventById(req.params.id);
   if (!event) {
@@ -2268,7 +2292,37 @@ router.get('/event/:id/preview', requireAdmin, (req, res) => {
     return res.status(404).send('<h1 style="font-family:sans-serif;padding:2rem">Participant not found.</h1>');
   }
 
-  return res.redirect(buildRsvpPath(participant, event));
+  // The invite-preview page embeds this route in a same-origin iframe.
+  // Helmet's global frameguard (DENY) would block that framing in a real
+  // browser, so relax framing to SAMEORIGIN for this route only.
+  allowSameOriginFraming(res);
+  res.set({
+    'Cache-Control': 'private, no-store, max-age=0',
+    Pragma: 'no-cache',
+    'Referrer-Policy': 'no-referrer'
+  });
+
+  const { roster } = getRosterWithCounts(event.id);
+  const myResponse = roster.find(entry => entry.id === participant.id) || null;
+
+  return res.render('rsvp', {
+    participant,
+    event,
+    roster,
+    myResponse,
+    canEdit: !hasEventStarted(event),
+    eventStartLabel: getEventStartLabel(event),
+    participantPartyMembers: getParticipantPartyMembers(participant),
+    formatEventDate,
+    formatTime,
+    baseUrl: BASE_URL,
+    eventTitle: getEventTitle(event),
+    arrivalNotes: getArrivalNotes(event),
+    publicEventPath: isEventPublished(event) ? buildPublicEventPath(event) : null,
+    // Deliberately empty: preview HTML must not contain the live save URL.
+    rsvpPath: '',
+    previewMode: true
+  });
 });
 
 // ── GET /admin/event/:id/invite-preview ─────────────────────
@@ -2289,7 +2343,7 @@ router.get('/event/:id/invite-preview', requireAdmin, (req, res) => {
     event,
     inviteParticipants,
     previewParticipant,
-    previewPath: buildRsvpPath(previewParticipant, event),
+    previewPath: buildAdminPreviewPath(event.id, previewParticipant.id),
     inviteStatusPath: buildInviteStatusPath(event.id),
     reminderSchedulePath: buildReminderSchedulePath(event.id),
     editEventPath: buildEventEditPath(event.id),
