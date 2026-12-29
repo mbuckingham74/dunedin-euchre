@@ -47,7 +47,7 @@ test('consequential forms use data-confirm instead of inline onsubmit handlers',
     ['views/admin/notifications.ejs', 'data-confirm="Restore the original wording for this email?"'],
     ['views/admin/invite-status.ejs', 'data-confirm="Send the live RSVP invite to <%= entry.participant.email %>?"'],
     ['views/admin/invite-preview.ejs', 'data-confirm="Queue the reminder email for <%= formatReminderTimestamp(defaultReminderSchedule.scheduledAt) %>?"'],
-    ['views/admin/invite-preview.ejs', "data-confirm=\"Send RSVP emails now to all <%= inviteParticipants.length %> active <%= inviteParticipants.length === 1 ? 'invitee' : 'invitees' %>?\""]
+    ['views/admin/invite-preview.ejs', 'data-confirm="Send RSVP emails now to <%= inviteAudience.sentence %>?"']
   ];
 
   for (const [relativePath, expected] of expectations) {

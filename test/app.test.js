@@ -378,6 +378,42 @@ function insertResponse(participantId, eventId, overrides = {}) {
   );
 }
 
+// UX-10 fixture: one two-person household (Alice attending, Bob declining)
+// plus three single players who have not replied = 4 addresses / 5 people.
+function insertStage2Fixture() {
+  const household = insertParticipant({
+    name: 'Alice and Bob',
+    email: 'alice-bob@example.com',
+    rsvp_token: 'alice-bob-token',
+    party_members: JSON.stringify(['Alice', 'Bob'])
+  });
+  const carol = insertParticipant({
+    name: 'Carol',
+    email: 'carol@example.com',
+    rsvp_token: 'carol-token'
+  });
+  const dan = insertParticipant({
+    name: 'Dan',
+    email: 'dan@example.com',
+    rsvp_token: 'dan-token'
+  });
+  const eve = insertParticipant({
+    name: 'Eve',
+    email: 'eve@example.com',
+    rsvp_token: 'eve-token'
+  });
+  const event = insertEvent({
+    title: 'Stage 2 Units Event',
+    event_date: '2999-04-15'
+  });
+  insertResponse(household.id, event.id, {
+    status: 'yes',
+    attendee_names: JSON.stringify(['Alice'])
+  });
+
+  return { household, carol, dan, eve, event };
+}
+
 async function signInAsAdmin() {
   const adminCredential = crypto.randomBytes(16).toString('hex');
   const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
@@ -1709,7 +1745,8 @@ test('invite preview page shows the invitee view with the final send action', as
   assert.equal(response.status, 200);
   const body = await response.text();
   assert.match(body, /Invite Preview/);
-  assert.match(body, /Confirm and send RSVP to 2 invitees/);
+  assert.match(body, /Confirm and send RSVP to 2 addresses \(2 people\)/);
+  assert.match(body, /data-confirm="Send RSVP emails now to 2 email addresses representing 2 people\?"/);
   assert.match(body, /Queue Day-Before Reminder/);
   assert.match(body, /9:00 AM EDT/);
   assert.match(body, /Invite Delivery/);
@@ -1717,6 +1754,168 @@ test('invite preview page shows the invitee view with the final send action', as
   assert.ok(!body.includes(`src="${buildRsvpPath(participant, event)}"`));
   assert.match(body, /Back to Edit Event/);
   assert.match(body, new RegExp(`/admin/event/${event.id}/edit`));
+});
+
+test('dashboard RSVP snapshot separates people counts from household address replies (UX-10 fixture)', async () => {
+  const { event } = insertStage2Fixture();
+  const cookie = await signInAsAdmin();
+
+  const response = await request(`${baseUrl}/admin/dashboard?eventId=${event.id}`, {
+    headers: { cookie }
+  });
+
+  assert.equal(response.status, 200);
+  const body = await response.text();
+
+  // People-level boxes: Alice coming, Bob declined, nobody maybe, 3 no reply.
+  assert.match(body, /1<\/span><span class="count-lbl">Coming \(people\)/);
+  assert.match(body, /1<\/span><span class="count-lbl">Declined \(people\)/);
+  assert.match(body, /0<\/span><span class="count-lbl">Maybe \(people\)/);
+  assert.match(body, /3<\/span><span class="count-lbl">No reply \(people\)/);
+
+  // The split household is not summed as a bare "2 responded": people and
+  // replied addresses are both named.
+  assert.match(
+    body,
+    /1 coming, 1 declined, 0 maybe, 3 no reply — 5 people on today's active list \(4 addresses\)\. 2 people accounted for \(1 of 4 addresses replied\)\./
+  );
+  assert.match(body, /2 people accounted for \(1 of 4 addresses replied\)/);
+  assert.doesNotMatch(body, /\b2 responded\b/);
+  assert.doesNotMatch(body, /invited players/);
+  assert.match(body, /People counts reflect today's active list, not who has been invited for this event yet\./);
+
+  // Roster card uses the same active-list units.
+  assert.match(body, /<strong>4 active addresses<\/strong>[\s\S]*?<strong>5 people<\/strong> on today's active list\./);
+});
+
+test('invite preview shows addresses and people in the send button and confirm text (UX-10 fixture)', async () => {
+  const { household, event } = insertStage2Fixture();
+  const cookie = await signInAsAdmin();
+
+  const response = await request(
+    `${baseUrl}/admin/event/${event.id}/invite-preview?participantId=${household.id}`,
+    { headers: { cookie } }
+  );
+
+  assert.equal(response.status, 200);
+  const body = await response.text();
+
+  assert.match(body, /Confirm and send RSVP to 4 addresses \(5 people\)/);
+  assert.match(body, /data-confirm="Send RSVP emails now to 4 email addresses representing 5 people\?"/);
+  assert.match(body, /This send goes to <strong>4 email addresses representing 5 people<\/strong>/);
+  assert.doesNotMatch(body, /Send RSVP emails now to all 4 active invitees/);
+});
+
+test('invite preview uses singular address and people labels', async () => {
+  const household = insertParticipant({
+    name: 'Alice and Bob',
+    email: 'alice-bob@example.com',
+    rsvp_token: 'alice-bob-token',
+    party_members: JSON.stringify(['Alice', 'Bob'])
+  });
+  const householdEvent = insertEvent({
+    title: 'Singular Household Event',
+    event_date: '2999-04-15'
+  });
+  let cookie = await signInAsAdmin();
+
+  let response = await request(
+    `${baseUrl}/admin/event/${householdEvent.id}/invite-preview?participantId=${household.id}`,
+    { headers: { cookie } }
+  );
+
+  assert.equal(response.status, 200);
+  let body = await response.text();
+  assert.match(body, /Confirm and send RSVP to 1 address \(2 people\)/);
+  assert.match(body, /data-confirm="Send RSVP emails now to 1 email address representing 2 people\?"/);
+
+  resetDatabase();
+  const single = insertParticipant({
+    name: 'Alice',
+    email: 'alice@example.com',
+    rsvp_token: 'alice-token'
+  });
+  const singleEvent = insertEvent({
+    title: 'Singular Person Event',
+    event_date: '2999-04-15'
+  });
+  cookie = await signInAsAdmin();
+
+  response = await request(
+    `${baseUrl}/admin/event/${singleEvent.id}/invite-preview?participantId=${single.id}`,
+    { headers: { cookie } }
+  );
+
+  assert.equal(response.status, 200);
+  body = await response.text();
+  assert.match(body, /Confirm and send RSVP to 1 address \(1 person\)/);
+  assert.match(body, /data-confirm="Send RSVP emails now to 1 email address representing 1 person\?"/);
+});
+
+test('invite delivery labels counts as addresses representing people (UX-10 fixture)', async () => {
+  const { household, event } = insertStage2Fixture();
+  mockInviteDeliveryStatus = participants => ({
+    available: true,
+    checkedAt: '2999-04-15T12:00:00.000Z',
+    lastRefreshedAt: '2999-04-15T12:00:00.000Z',
+    refreshFailed: false,
+    summary: {
+      delivered: 1,
+      pending: 0,
+      issue: 0,
+      unknown: 0,
+      missing: participants.length - 1
+    },
+    statuses: participants.map(participant => ({
+      participant,
+      sentAt: participant.id === household.id ? '2999-04-15T12:00:00.000Z' : null,
+      emailId: participant.id === household.id ? 'email-household' : null,
+      lastEvent: participant.id === household.id ? 'delivered' : null,
+      group: participant.id === household.id ? 'delivered' : 'missing',
+      label: participant.id === household.id ? 'Delivered' : 'Missing'
+    })),
+    error: null
+  });
+  const cookie = await signInAsAdmin();
+
+  const response = await request(`${baseUrl}/admin/event/${event.id}/invite-status`, {
+    headers: { cookie }
+  });
+
+  assert.equal(response.status, 200);
+  const body = await response.text();
+
+  assert.match(body, /1<\/span><span class="count-lbl">Delivered \(addresses\)/);
+  assert.match(body, /3<\/span><span class="count-lbl">Not sent \(addresses\)/);
+  assert.match(body, /active addresses show confirmed delivery — 4 addresses \(5 people\) in total\./);
+  assert.match(body, /Each row below is one email address \(one household invite\), not necessarily one person\./);
+  assert.match(body, /2 people on this address/);
+  assert.match(body, /1 person on this address/);
+});
+
+test('participants and roster pages show active addresses and total people (UX-10 fixture)', async () => {
+  const { event } = insertStage2Fixture();
+  const cookie = await signInAsAdmin();
+
+  const participantsResponse = await request(`${baseUrl}/admin/participants?eventId=${event.id}`, {
+    headers: { cookie }
+  });
+
+  assert.equal(participantsResponse.status, 200);
+  const participantsBody = await participantsResponse.text();
+  assert.match(participantsBody, /\(4 active addresses · 5 people\)/);
+  assert.match(participantsBody, /2 people on this address/);
+  assert.match(participantsBody, /1 person on this address/);
+
+  const rosterResponse = await request(`${baseUrl}/admin/roster`, {
+    headers: { cookie }
+  });
+
+  assert.equal(rosterResponse.status, 200);
+  const rosterBody = await rosterResponse.text();
+  assert.match(rosterBody, /<strong>4 active addresses<\/strong>[\s\S]*?<strong>5 people<\/strong> on today's active list\./);
+  assert.match(rosterBody, /\(2 people\)/);
+  assert.match(rosterBody, /\(1 person\)/);
 });
 
 test('admin can queue the default day-before reminder for invite recipients', async () => {
@@ -1802,7 +2001,7 @@ test('dashboard edit links point to the dedicated event editor', async () => {
   assert.match(body, /href="\/admin\/event\/\d+\/invite-status"/);
   assert.match(body, />Invite Preview</);
   assert.match(body, />Invite Delivery</);
-  assert.doesNotMatch(body, /Confirm and send RSVP to 1 invitee/);
+  assert.doesNotMatch(body, /Confirm and send RSVP to 1 address/);
 });
 
 test('event edit page includes the invitee list and preview workflow actions', async () => {
@@ -2638,7 +2837,7 @@ test('dashboard shows the full roster even when no event is selected', async () 
   assert.match(body, /Manage Roster/);
   assert.match(body, /Add Member To Roster/);
   assert.match(body, /href="\/admin\/participants#add-member"/);
-  assert.match(body, /<strong>2<\/strong>\s*active participants will receive event invites\./);
+  assert.match(body, /<strong>2 active addresses<\/strong>\s*·\s*<strong>2 people<\/strong> on today's active list\./);
   assert.match(body, /Alice Invitee/);
   assert.match(body, /alice\.invitee@example\.com/);
   assert.match(body, /Bob Invitee/);
@@ -2847,7 +3046,7 @@ test('roster page shows the global invite list from the database', async () => {
   assert.match(body, /Manage Roster/);
   assert.match(body, /Add Member To Roster/);
   assert.match(body, /href="\/admin\/participants#add-member"/);
-  assert.match(body, /<strong>2<\/strong>\s*active participants?\./);
+  assert.match(body, /<strong>2 active addresses<\/strong>\s*·\s*<strong>2 people<\/strong> on today's active list\./);
   assert.match(body, /Alice Invitee/);
   assert.match(body, /alice\.invitee@example\.com/);
   assert.match(body, /Bob Invitee/);

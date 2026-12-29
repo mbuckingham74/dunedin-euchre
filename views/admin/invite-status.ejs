@@ -28,7 +28,7 @@
       <div class="card-header">
         <div class="admin-card-header-text">
           <h2 class="card-title">Invite Delivery</h2>
-          <p class="admin-card-copy">Check which invitees have a matching RSVP email for this event without leaving the admin app.</p>
+          <p class="admin-card-copy">Check which email addresses have a matching RSVP email for this event without leaving the admin app. Each row is one address (one household invite), not necessarily one person.</p>
         </div>
       </div>
 
@@ -77,17 +77,18 @@
         </div>
       <% } else { %>
         <div class="admin-counts dashboard-counts" style="margin-bottom:1rem;">
-          <div class="admin-count-box count-yes"><span class="count-num"><%= deliverySummary.delivered || 0 %></span><span class="count-lbl">Delivered</span></div>
-          <div class="admin-count-box count-maybe"><span class="count-num"><%= deliverySummary.pending || 0 %></span><span class="count-lbl">Awaiting confirmation</span></div>
-          <div class="admin-count-box count-unknown"><span class="count-num"><%= deliverySummary.unknown || 0 %></span><span class="count-lbl">Unknown</span></div>
-          <div class="admin-count-box count-no"><span class="count-num"><%= deliverySummary.issue || 0 %></span><span class="count-lbl">Needs attention</span></div>
-          <div class="admin-count-box count-none"><span class="count-num"><%= deliverySummary.missing || 0 %></span><span class="count-lbl">Not sent</span></div>
+          <div class="admin-count-box count-yes"><span class="count-num"><%= deliverySummary.delivered || 0 %></span><span class="count-lbl">Delivered (addresses)</span></div>
+          <div class="admin-count-box count-maybe"><span class="count-num"><%= deliverySummary.pending || 0 %></span><span class="count-lbl">Awaiting confirmation (addresses)</span></div>
+          <div class="admin-count-box count-unknown"><span class="count-num"><%= deliverySummary.unknown || 0 %></span><span class="count-lbl">Unknown (addresses)</span></div>
+          <div class="admin-count-box count-no"><span class="count-num"><%= deliverySummary.issue || 0 %></span><span class="count-lbl">Needs attention (addresses)</span></div>
+          <div class="admin-count-box count-none"><span class="count-num"><%= deliverySummary.missing || 0 %></span><span class="count-lbl">Not sent (addresses)</span></div>
         </div>
 
         <p class="admin-card-note dashboard-summary-note">
           <strong><%= deliverySummary.delivered || 0 %></strong> of
           <strong><%= deliveryStatuses.length %></strong>
-          active addresses show confirmed delivery.
+          active addresses show confirmed delivery — <%= inviteAudience.label %> in total.
+          Each row below is one email address (one household invite), not necessarily one person.
         </p>
 
         <div class="admin-table-wrap" style="margin-top:1rem;">
@@ -104,7 +105,12 @@
             <tbody>
               <% deliveryStatuses.forEach(function(entry) { %>
                 <tr>
-                  <td><%= entry.participant.name %></td>
+                  <td>
+                    <%= entry.participant.name %>
+                    <% if (Array.isArray(entry.participant.partyMembers) && entry.participant.partyMembers.length > 0) { %>
+                      <div style="font-size:0.8rem;color:var(--gray-500);margin-top:0.2rem;"><%= formatPeopleLabel(entry.participant.partyMembers.length) %> on this address</div>
+                    <% } %>
+                  </td>
                   <td><%= entry.participant.email %></td>
                   <td>
                     <span class="status-pill <%= getInviteStatusTone(entry.group) %>"><%= entry.label %></span>

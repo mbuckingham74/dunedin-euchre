@@ -29,7 +29,8 @@
 
       <% if (inviteParticipants.length > 0) { %>
         <p class="admin-card-note" style="margin-bottom:1rem;">
-          <strong><%= inviteParticipants.length %></strong> active participant<%= inviteParticipants.length === 1 ? '' : 's' %>.
+          <strong><%= activeAudience.addressCount %> active addresses</strong> ·
+          <strong><%= formatPeopleLabel(activeAudience.peopleCount) %></strong> on today's active list.
         </p>
         <div class="admin-table-wrap">
           <table class="admin-table">
@@ -50,7 +51,7 @@
                   <td>
                     <%= participant.partyMembers.join(', ') %>
                     <span style="color:var(--gray-500);font-size:0.85rem;">
-                      (<%= participant.partyMembers.length %>)
+                      (<%= formatPeopleLabel(participant.partyMembers.length) %>)
                     </span>
                   </td>
                 </tr>

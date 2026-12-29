@@ -48,7 +48,6 @@
         <% if (event) { %>
           <% const publicPath = buildPublicEventPath(event); %>
           <% const arrivalNotes = getArrivalNotes(event); %>
-          <% const respondedCount = counts.yes + counts.maybe + counts.no; %>
 
           <div class="dashboard-current-shell">
             <div class="dashboard-current-summary">
@@ -61,7 +60,7 @@
                 <span class="status-pill <%= isPublicRosterVisible(event) ? 'pill-yes' : 'pill-none' %>">
                   <%= isPublicRosterVisible(event) ? 'Names visible' : 'Names hidden' %>
                 </span>
-                <span class="status-pill pill-none"><%= respondedCount %> responded</span>
+                <span class="status-pill pill-none"><%= formatAddressReplySummary(counts) %></span>
               </div>
             </div>
 
@@ -178,15 +177,17 @@
 
         <% if (event) { %>
           <div class="admin-counts dashboard-counts">
-            <div class="admin-count-box count-yes"><span class="count-num"><%= counts.yes %></span><span class="count-lbl">Yes</span></div>
-            <div class="admin-count-box count-maybe"><span class="count-num"><%= counts.maybe %></span><span class="count-lbl">Maybe</span></div>
-            <div class="admin-count-box count-no"><span class="count-num"><%= counts.no %></span><span class="count-lbl">No</span></div>
-            <div class="admin-count-box count-none"><span class="count-num"><%= counts.none %></span><span class="count-lbl">No response</span></div>
+            <div class="admin-count-box count-yes"><span class="count-num"><%= counts.yes %></span><span class="count-lbl">Coming (people)</span></div>
+            <div class="admin-count-box count-maybe"><span class="count-num"><%= counts.maybe %></span><span class="count-lbl">Maybe (people)</span></div>
+            <div class="admin-count-box count-no"><span class="count-num"><%= counts.no %></span><span class="count-lbl">Declined (people)</span></div>
+            <div class="admin-count-box count-none"><span class="count-num"><%= counts.none %></span><span class="count-lbl">No reply (people)</span></div>
           </div>
           <p class="admin-card-note dashboard-summary-note">
-            <strong><%= counts.yes + counts.maybe + counts.no %></strong> of
-            <strong><%= counts.yes + counts.maybe + counts.no + counts.none %></strong>
-            invited player<%= (counts.yes + counts.maybe + counts.no + counts.none) === 1 ? '' : 's' %> have responded.
+            <%- formatPeopleSummary(counts) %>
+          </p>
+          <p class="admin-card-note dashboard-summary-note">
+            People counts reflect today's active list, not who has been invited for this event yet.
+            One household address replying can account for more than one person.
           </p>
         <% } else { %>
           <p class="admin-card-note">Once an event is created, response totals will show here.</p>
@@ -203,7 +204,9 @@
 
         <% if (inviteParticipants.length > 0) { %>
           <p class="admin-card-note dashboard-summary-note">
-            <strong><%= inviteParticipants.length %></strong> active participant<%= inviteParticipants.length === 1 ? '' : 's' %> will receive event invites.
+            <strong><%= activeAudience.addressCount %> active addresses</strong> ·
+            <strong><%= formatPeopleLabel(activeAudience.peopleCount) %></strong> on today's active list.
+            These addresses will receive event invites when invites are sent.
           </p>
           <div class="dashboard-mini-list">
             <% rosterPreview.forEach(function(participant) { %>
@@ -214,7 +217,7 @@
             <% }); %>
           </div>
           <% if (inviteParticipants.length > rosterPreview.length) { %>
-            <p class="admin-card-note" style="margin-top:0.85rem;">+ <%= inviteParticipants.length - rosterPreview.length %> more on the roster.</p>
+            <p class="admin-card-note" style="margin-top:0.85rem;">+ <%= inviteParticipants.length - rosterPreview.length %> more addresses on the roster.</p>
           <% } %>
         <% } else { %>
           <p class="admin-card-note">No one is on the roster yet. Add participants to start sending invitations.</p>

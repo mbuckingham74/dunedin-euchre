@@ -121,7 +121,7 @@
       <h2 class="card-title" style="margin-bottom:1rem;">
         All Participants
         <span style="font-size:0.95rem;font-weight:400;color:var(--gray-500);">
-          (<%= participants.filter(p => p.active).length %> active)
+          (<%= activeAudience.addressCount %> active addresses · <%= formatPeopleLabel(activeAudience.peopleCount) %>)
         </span>
       </h2>
       <p class="admin-card-note" style="margin-bottom:0.5rem;">
@@ -146,7 +146,7 @@
             <tr>
               <th>Name</th>
               <th>Email</th>
-              <th>Invitees</th>
+              <th>People on this address</th>
               <th>RSVP Link</th>
               <th>Current RSVP (this event only)</th>
               <th>Status</th>
@@ -161,10 +161,10 @@
               <tr id="participant-<%= p.id %>" class="<%= rowClasses.join(' ') %>">
                 <td data-label="Name" id="name-cell-<%= p.id %>"><%= p.name %></td>
                 <td data-label="Email" id="email-cell-<%= p.id %>"><%= p.email %></td>
-                <td data-label="Invitees">
+                <td data-label="People on this address">
                   <div><%= p.partyMembers.join(', ') %></div>
                   <div style="font-size:0.8rem;color:var(--gray-500);margin-top:0.2rem;">
-                    <%= p.partyMembers.length %> invitee<%= p.partyMembers.length === 1 ? '' : 's' %>
+                    <%= formatPeopleLabel(p.partyMembers.length) %> on this address
                   </div>
                 </td>
                 <td data-label="RSVP Link">
@@ -347,7 +347,7 @@
       <div id="response-attendee-wrap" class="response-attendee-wrap" hidden>
         <label class="form-label">Who is attending?</label>
         <div id="response-attendee-list" class="response-attendee-list"></div>
-        <p class="form-help">Select each invitee who should count as attending.</p>
+        <p class="form-help">Select each person on this address who should count as attending.</p>
       </div>
       <div class="form-group" style="margin-top:0.85rem;">
         <label class="form-label">Comment</label>

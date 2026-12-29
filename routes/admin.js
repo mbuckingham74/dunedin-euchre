@@ -65,7 +65,11 @@ const { buildPublicEventPath, buildRsvpPath } = require('../services/links');
 const {
   buildParticipantDisplayName,
   buildPartyResponseView,
+  formatAddressReplySummary,
   formatNameList,
+  formatPeopleLabel,
+  formatPeopleSummary,
+  getAudienceCounts,
   getIndividualCounts,
   getParticipantPartyMembers,
   getPartyMembersValidationError,
@@ -363,10 +367,15 @@ function listEventsWithResponseStats() {
       const { counts } = getRosterWithCounts(event.id);
       return {
         ...event,
+        // yes/maybe/no and response_count are people counts.
         yes_count: counts.yes,
         maybe_count: counts.maybe,
         no_count: counts.no,
-        response_count: counts.yes + counts.maybe + counts.no
+        response_count: counts.peopleResponded,
+        people_count: counts.totalPeople,
+        address_count: counts.addresses,
+        addresses_responded: counts.addressesResponded,
+        people_responded: counts.peopleResponded
       };
     });
 }
@@ -755,11 +764,21 @@ function getRosterWithCounts(eventId) {
   `).all(eventId).map(buildPartyResponseView);
 
   const individualCounts = getIndividualCounts(roster);
+  // yes/no/maybe/none are people counts (one per household member).
+  // addresses/addressesResponded are household-address counts: one roster
+  // entry answered once, however many people it covers.
   const counts = {
     yes: individualCounts.yes,
     no: individualCounts.no,
     maybe: individualCounts.maybe,
-    none: individualCounts.pending
+    none: individualCounts.pending,
+    addresses: individualCounts.addresses,
+    addressesResponded: individualCounts.addressesResponded,
+    addressesPending: individualCounts.addressesPending,
+    totalPeople: individualCounts.totalPeople,
+    totalAddresses: individualCounts.totalAddresses,
+    peopleResponded: individualCounts.peopleResponded,
+    respondedAddresses: individualCounts.respondedAddresses
   };
 
   return { roster, counts };
@@ -1273,6 +1292,12 @@ router.get('/dashboard', requireAdmin, (req, res) => {
     event,
     roster,
     counts,
+    // Today's active list as addresses + people, never as "invited" players:
+    // nobody has necessarily been sent an invite for this event yet.
+    activeAudience: getAudienceCounts(inviteParticipants),
+    formatAddressReplySummary,
+    formatPeopleLabel,
+    formatPeopleSummary,
     locations,
     inviteParticipants,
     rosterPreview,
@@ -1804,11 +1829,15 @@ router.post('/locations/:id/delete', requireAdmin, (req, res) => {
 
 // ── GET /admin/roster ────────────────────────────────────────
 router.get('/roster', requireAdmin, (req, res) => {
+  const inviteParticipants = listActiveParticipants().map(participant => ({
+    ...participant,
+    partyMembers: getParticipantPartyMembers(participant)
+  }));
+
   res.render('admin/roster', {
-    inviteParticipants: listActiveParticipants().map(participant => ({
-      ...participant,
-      partyMembers: getParticipantPartyMembers(participant)
-    }))
+    inviteParticipants,
+    activeAudience: getAudienceCounts(inviteParticipants),
+    formatPeopleLabel
   });
 });
 
@@ -2051,6 +2080,10 @@ router.get('/participants', requireAdmin, (req, res) => {
 
   res.render('admin/participants', {
     participants,
+    activeAudience: getAudienceCounts(
+      participants.filter(participant => Number(participant.active))
+    ),
+    formatPeopleLabel,
     selectedEvent,
     allEvents,
     buildRsvpPath,
@@ -2429,7 +2462,10 @@ router.get('/event/:id/invite-preview', requireAdmin, (req, res) => {
     return res.status(404).send('<h1 style="font-family:sans-serif;padding:2rem">Event not found.</h1>');
   }
 
-  const inviteParticipants = listActiveParticipants();
+  const inviteParticipants = listActiveParticipants().map(participant => ({
+    ...participant,
+    partyMembers: getParticipantPartyMembers(participant)
+  }));
   const previewParticipant = getInvitePreviewParticipant(inviteParticipants, req.query.participantId);
   if (!previewParticipant) {
     req.session.flash = 'Add at least one active invitee before previewing the RSVP page.';
@@ -2439,6 +2475,9 @@ router.get('/event/:id/invite-preview', requireAdmin, (req, res) => {
   res.render('admin/invite-preview', {
     event,
     inviteParticipants,
+    // Send audience in both units: one row is one email address, which may
+    // represent several people (e.g. "4 addresses (5 people)").
+    inviteAudience: getAudienceCounts(inviteParticipants),
     previewParticipant,
     previewPath: buildAdminPreviewPath(event.id, previewParticipant.id),
     inviteStatusPath: buildInviteStatusPath(event.id),
@@ -2464,7 +2503,10 @@ router.get('/event/:id/invite-status', requireAdmin, async (req, res, next) => {
     return res.status(404).send('<h1 style="font-family:sans-serif;padding:2rem">Event not found.</h1>');
   }
 
-  const inviteParticipants = listActiveParticipants();
+  const inviteParticipants = listActiveParticipants().map(participant => ({
+    ...participant,
+    partyMembers: getParticipantPartyMembers(participant)
+  }));
   if (inviteParticipants.length === 0) {
     req.session.flash = 'Add at least one active invitee before checking invite delivery.';
     return res.redirect(buildDashboardRedirect(event.id));
@@ -2475,9 +2517,24 @@ router.get('/event/:id/invite-status', requireAdmin, async (req, res, next) => {
     // `apiBaseUrl` / `SMTP2GO_API_BASE_URL` inside invite-status.
     const delivery = await getEventInviteDeliveryStatus(inviteParticipants, event);
 
+    // Delivery is tracked per email address; make sure each row carries
+    // how many people that address represents.
+    if (delivery && Array.isArray(delivery.statuses)) {
+      delivery.statuses = delivery.statuses.map(entry => ({
+        ...entry,
+        participant: {
+          ...entry.participant,
+          partyMembers: entry.participant.partyMembers
+            || getParticipantPartyMembers(entry.participant)
+        }
+      }));
+    }
+
     res.render('admin/invite-status', {
       event,
       delivery,
+      inviteAudience: getAudienceCounts(inviteParticipants),
+      formatPeopleLabel,
       dashboardPath: buildDashboardRedirect(event.id),
       editEventPath: buildEventEditPath(event.id),
       invitePreviewPath: buildInvitePreviewPath(event.id),
@@ -2559,7 +2616,8 @@ router.post('/event/:id/schedule-reminder', requireAdmin, async (req, res) => {
 
   try {
     const result = await scheduleEventReminder(event, participants);
-    req.session.flash = `Reminder queued for ${result.recipients.length} invitee${result.recipients.length === 1 ? '' : 's'} on ${formatReminderTimestamp(result.schedule.scheduledAt)}.`;
+    const reminderAudience = getAudienceCounts(result.recipients);
+    req.session.flash = `Reminder queued for ${reminderAudience.label} on ${formatReminderTimestamp(result.schedule.scheduledAt)}.`;
   } catch (error) {
     console.error('Failed to schedule reminder.', error.message);
     req.session.flash = `Unable to queue the reminder: ${error.message}`;
