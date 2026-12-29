@@ -44,3 +44,25 @@ The legacy `schedule:reminder` command now prints a dry run by default and queue
 ## Local verification
 
 Run the application test suite with `npm test`. Tests stub provider calls and do not send real email.
+
+## Local Development (OrbStack / Docker)
+
+A standalone dev stack (`docker-compose.dev.yml`, project name `dunedin-euchre-dev`) runs the app with live-reload bind mounts, isolated named volumes (`dev_data`, `dev_uploads`, `dev_logs`), and a fake SMTP2GO sink — no real email is ever sent and your host `.env` / `data/euchre.db` are untouched. Port bindings are loopback-only (`127.0.0.1`).
+
+```sh
+# Start (builds Dockerfile.dev, waits for the mail sink to be healthy)
+docker compose -f docker-compose.dev.yml up --build
+
+# Seed realistic local data (idempotent — safe to re-run)
+docker compose -f docker-compose.dev.yml exec app node scripts/seed-dev.js
+
+# Stop, and reset the dev database completely
+docker compose -f docker-compose.dev.yml down -v
+```
+
+- App: `http://localhost:3456` (Admin: `http://localhost:3456/admin` — request a magic link for `admin@dunedin-euchre.local`)
+- Fake SMTP2GO inbox: `http://localhost:8025` (captured mail, clickable admin magic links, `GET /api/messages` JSON)
+
+The dev defaults are baked into `docker-compose.dev.yml`, so no `.env` file is needed. To override the admin email / session secret / SMTP2GO key locally, set `DEV_ADMIN_EMAIL`, `DEV_SESSION_SECRET`, or `DEV_SMTP2GO_API_KEY` in your shell (or a gitignored `.env.dev` loaded via `--env-file`); never reuse production secrets locally.
+
+To switch the dev stack to real SMTP2GO (optional, not recommended): stop the stack and override `SMTP2GO_API_KEY` / `SMTP2GO_API_BASE_URL` (remove the `http://mail-sink:8025/v3` default) with a dedicated test key — sends will then leave your machine, so only do this deliberately.
