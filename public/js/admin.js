@@ -433,6 +433,22 @@ if (window.location.hash.startsWith('#notification-')) {
   }
 }
 
+document.querySelectorAll('[data-bulk-schedule-select]').forEach(button => {
+  button.addEventListener('click', () => {
+    const form = typeof button.closest === 'function'
+      ? button.closest('.bulk-schedule-form')
+      : null;
+    if (!form || typeof form.querySelectorAll !== 'function') return;
+
+    const shouldCheck = button.dataset && button.dataset.bulkScheduleSelect === 'all';
+    form.querySelectorAll('input[name="event_dates"]').forEach(input => {
+      if (!input.disabled) {
+        input.checked = shouldCheck;
+      }
+    });
+  });
+});
+
 document.querySelectorAll('.flash-msg').forEach(flash => {
   window.setTimeout(() => dismissFlashMessage(flash), 15000);
 });

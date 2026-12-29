@@ -62,9 +62,19 @@
                 <span class="status-pill <%= isPublicRosterVisible(event) ? 'pill-yes' : 'pill-none' %>">
                   <%= isPublicRosterVisible(event) ? 'Names visible' : 'Names hidden' %>
                 </span>
+                <% if (isSelectedEventPast) { %>
+                  <span class="status-pill pill-maybe">Past event</span>
+                <% } %>
                 <span class="status-pill pill-none"><%= formatAddressReplySummary(counts) %></span>
               </div>
             </div>
+
+            <% if (!hasUpcomingEvent) { %>
+              <div class="dashboard-note dashboard-bulk-note">
+                <p class="dashboard-bulk-note-copy">No upcoming events are scheduled yet. This event has already passed.</p>
+                <a href="/admin/events?year=<%= bulkScheduleTargetYear %>#bulk-schedule" class="btn-primary btn-sm">Build <%= bulkScheduleTargetYear %> schedule</a>
+              </div>
+            <% } %>
 
             <div class="dashboard-detail-grid">
               <article class="dashboard-detail-card">

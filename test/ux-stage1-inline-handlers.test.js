@@ -121,7 +121,8 @@ test('admin.js wires the data-* replacements', () => {
     '[data-scheduled-create-modal]',
     '[data-close-modal]',
     '[data-modal-backdrop]',
-    '[data-sort-col]'
+    '[data-sort-col]',
+    '[data-bulk-schedule-select]'
   ]) {
     assert.ok(adminJsSource.includes(expected), `admin.js should reference ${expected}`);
   }
@@ -366,4 +367,34 @@ test('stats sort buttons reorder mixed rows ascending, descending, and by name',
 
   nameAsc.handlers.click();
   assert.deepEqual(names(), ['alice', 'Bob', 'Charlie', 'dana']);
+});
+
+test('bulk schedule select buttons check and uncheck only enabled date checkboxes in their form', () => {
+  const inputs = [
+    { disabled: false, checked: false },
+    { disabled: true, checked: false },
+    { disabled: false, checked: true }
+  ];
+  const form = {
+    querySelectorAll(selector) {
+      assert.equal(selector, 'input[name="event_dates"]');
+      return inputs;
+    }
+  };
+  const selectAllButton = fakeElement({ dataset: { bulkScheduleSelect: 'all' } });
+  selectAllButton.closest = selector => (selector === '.bulk-schedule-form' ? form : null);
+  const clearAllButton = fakeElement({ dataset: { bulkScheduleSelect: 'none' } });
+  clearAllButton.closest = selector => (selector === '.bulk-schedule-form' ? form : null);
+
+  loadAdmin({
+    bySelector: { '[data-bulk-schedule-select]': [selectAllButton, clearAllButton] }
+  });
+
+  selectAllButton.handlers.click();
+  assert.deepEqual(inputs.map(input => input.checked), [true, false, true]);
+
+  // Park the disabled checkbox as checked so Clear all must leave it alone.
+  inputs[1].checked = true;
+  clearAllButton.handlers.click();
+  assert.deepEqual(inputs.map(input => input.checked), [false, true, false]);
 });

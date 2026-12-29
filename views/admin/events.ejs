@@ -55,6 +55,161 @@
       </div>
     </section>
 
+    <section id="bulk-schedule" class="card admin-card" style="margin-bottom:1.5rem;">
+      <div class="card-header">
+        <div class="admin-card-header-text">
+          <h2 class="card-title">Build <%= bulkScheduleYear %> Schedule</h2>
+          <p class="admin-card-copy">Create draft events for the fourth Saturday of each month. Nothing is published or emailed until you review each event, update any details, publish it, and send invitations.</p>
+        </div>
+        <div class="bulk-schedule-year-switcher">
+          <% if (bulkSchedulePrevYear !== null && bulkSchedulePrevYear !== undefined) { %>
+            <a href="/admin/events?year=<%= bulkSchedulePrevYear %>#bulk-schedule" class="btn-secondary btn-sm">Prev <%= bulkSchedulePrevYear %></a>
+          <% } %>
+          <% if (bulkScheduleNextYear !== null && bulkScheduleNextYear !== undefined) { %>
+            <a href="/admin/events?year=<%= bulkScheduleNextYear %>#bulk-schedule" class="btn-secondary btn-sm">Next <%= bulkScheduleNextYear %></a>
+          <% } %>
+        </div>
+      </div>
+
+      <% if (locations.length === 0) { %>
+        <p class="admin-card-copy">Add a saved location first so every draft event starts with the right venue.</p>
+        <div class="admin-actions" style="margin-top:1rem;">
+          <a href="/admin/locations" class="btn-secondary btn-sm">Add a location first</a>
+        </div>
+      <% } else if (bulkScheduleSlots.length === 0) { %>
+        <p class="admin-card-copy">No upcoming fourth-Saturday dates remain for <%= bulkScheduleYear %>.</p>
+      <% } else { %>
+        <% const selectedBulkDates = bulkScheduleSelectedDates ? new Set(bulkScheduleSelectedDates) : null; %>
+        <form method="POST" action="/admin/events/bulk" class="bulk-schedule-form">
+          <input type="hidden" name="_csrf" value="<%= _csrf %>">
+          <input type="hidden" name="year" value="<%= bulkScheduleYear %>">
+
+          <div class="form-row">
+            <div class="form-group">
+              <label class="form-label" for="bulk-title">Title</label>
+              <input
+                type="text"
+                id="bulk-title"
+                name="title"
+                class="form-input"
+                required
+                value="<%= bulkScheduleDefaults.title || '' %>"
+              >
+              <% if (bulkScheduleFieldErrors.title) { %>
+                <p role="alert" class="form-field-error"><%= bulkScheduleFieldErrors.title %></p>
+              <% } %>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="bulk-location">Location</label>
+              <select id="bulk-location" name="location_id" class="form-input" required>
+                <option value="">Select a saved location</option>
+                <% locations.forEach(function(location) { %>
+                  <option value="<%= location.id %>" <%= String(bulkScheduleDefaults.location_id || '') === String(location.id) ? 'selected' : '' %>><%= location.name %></option>
+                <% }); %>
+              </select>
+              <% if (bulkScheduleFieldErrors.location_id) { %>
+                <p role="alert" class="form-field-error"><%= bulkScheduleFieldErrors.location_id %></p>
+              <% } %>
+            </div>
+          </div>
+
+          <div class="form-row" style="margin-top:0.75rem;">
+            <div class="form-group">
+              <label class="form-label" for="bulk-start-time">Start time</label>
+              <input
+                type="time"
+                id="bulk-start-time"
+                name="start_time"
+                class="form-input"
+                required
+                value="<%= bulkScheduleDefaults.start_time || '' %>"
+              >
+              <% if (bulkScheduleFieldErrors.start_time) { %>
+                <p role="alert" class="form-field-error"><%= bulkScheduleFieldErrors.start_time %></p>
+              <% } %>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="bulk-end-time">End time</label>
+              <input
+                type="time"
+                id="bulk-end-time"
+                name="end_time"
+                class="form-input"
+                required
+                value="<%= bulkScheduleDefaults.end_time || '' %>"
+              >
+              <% if (bulkScheduleFieldErrors.end_time) { %>
+                <p role="alert" class="form-field-error"><%= bulkScheduleFieldErrors.end_time %></p>
+              <% } %>
+            </div>
+          </div>
+
+          <div class="form-group" style="margin-top:0.75rem;">
+            <label class="form-label" for="bulk-arrival-notes">Default event notes (optional)</label>
+            <textarea
+              id="bulk-arrival-notes"
+              name="arrival_notes"
+              class="form-input"
+              rows="3"
+              placeholder="These notes are copied to every created draft. Add month-specific RSVP deadlines to each event afterward."
+            ><%= bulkScheduleDefaults.arrival_notes || '' %></textarea>
+            <% if (bulkScheduleFieldErrors.arrival_notes) { %>
+              <p role="alert" class="form-field-error"><%= bulkScheduleFieldErrors.arrival_notes %></p>
+            <% } %>
+          </div>
+
+          <div class="bulk-schedule-dates-header">
+            <div>
+              <p class="bulk-schedule-meta-row"><strong><%= bulkScheduleUnbookedCount %></strong> upcoming date<%= bulkScheduleUnbookedCount === 1 ? '' : 's' %> available to book</p>
+              <% if (bulkScheduleFieldErrors.event_dates) { %>
+                <p role="alert" class="form-field-error"><%= bulkScheduleFieldErrors.event_dates %></p>
+              <% } %>
+            </div>
+            <div class="bulk-schedule-select-actions">
+              <button type="button" class="btn-secondary btn-sm" data-bulk-schedule-select="all">Select all</button>
+              <button type="button" class="btn-secondary btn-sm" data-bulk-schedule-select="none">Clear all</button>
+            </div>
+          </div>
+
+          <div class="bulk-schedule-grid">
+            <% bulkScheduleSlots.forEach(function(slot) { %>
+              <% const isBulkSlotSelected = !slot.alreadyBooked && (!selectedBulkDates || selectedBulkDates.has(slot.dateKey)); %>
+              <label
+                class="bulk-schedule-option<%= slot.alreadyBooked ? ' bulk-schedule-option-disabled' : '' %>"
+                for="bulk-date-<%= slot.dateKey %>"
+              >
+                <input
+                  type="checkbox"
+                  id="bulk-date-<%= slot.dateKey %>"
+                  name="event_dates"
+                  value="<%= slot.dateKey %>"
+                  <%= slot.alreadyBooked ? 'disabled' : '' %>
+                  <%= isBulkSlotSelected ? 'checked' : '' %>
+                >
+                <span class="bulk-schedule-option-text">
+                  <strong><%= slot.formattedDate %></strong>
+                  <span class="bulk-schedule-option-meta"><%= slot.dateKey %></span>
+                  <% if (slot.alreadyBooked) { %>
+                    <span class="status-pill pill-none">Already booked</span>
+                  <% } %>
+                  <% if (slot.isChristmasDay) { %>
+                    <span class="status-pill pill-maybe">Christmas Day</span>
+                  <% } %>
+                </span>
+              </label>
+            <% }); %>
+          </div>
+
+          <% if (bulkScheduleUnbookedCount === 0) { %>
+            <p class="admin-card-copy" style="margin-top:1rem;">All upcoming fourth Saturdays for this year are already booked.</p>
+          <% } %>
+          <div class="admin-actions" style="margin-top:1rem;">
+            <button type="submit" class="btn-primary" <%= bulkScheduleUnbookedCount === 0 ? 'disabled' : '' %>>Create Draft Events</button>
+          </div>
+        </form>
+      <% } %>
+    </section>
+
     <section class="card admin-card" style="margin-bottom:1.5rem;">
       <div class="card-header">
         <div class="admin-card-header-text">

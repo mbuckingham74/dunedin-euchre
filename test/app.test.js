@@ -4206,8 +4206,15 @@ test('events schedule reconciles every non-test game by its actual date (UX-08)'
 
   assert.equal(response.status, 200);
 
+  // The bulk-schedule form pre-fills its title default from the latest
+  // event, so listing counts are checked outside that form.
+  const bulkScheduleStart = body.indexOf('id="bulk-schedule"');
+  const upcomingScheduleStart = body.indexOf('Upcoming Schedule', bulkScheduleStart);
+  const scheduleBody = bulkScheduleStart >= 0 && upcomingScheduleStart > bulkScheduleStart
+    ? `${body.slice(0, bulkScheduleStart)}${body.slice(upcomingScheduleStart)}`
+    : body;
   const countOccurrences = needle => (
-    body.match(new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g')) || []
+    scheduleBody.match(new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g')) || []
   ).length;
 
   // Every real non-test game appears exactly once; the [TEST] game is excluded.
@@ -4692,4 +4699,514 @@ test('production Helmet 9 security headers omit block-all-mixed-content and incl
       process.env.NODE_ENV = previousNodeEnv;
     }
   }
+});
+
+// ── Bulk year schedule (fourth-Saturday drafts) ─────────────────
+function getTodayKeyInNewYork() {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/New_York',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).formatToParts(new Date()).reduce((accumulator, part) => {
+    if (part.type !== 'literal') accumulator[part.type] = part.value;
+    return accumulator;
+  }, {});
+  return `${parts.year}-${parts.month}-${parts.day}`;
+}
+
+function getBulkTargetYearForTest() {
+  const todayKey = getTodayKeyInNewYork();
+  const year = Number(todayKey.slice(0, 4));
+  const month = Number(todayKey.slice(5, 7));
+  if (month === 12 && getFourthSaturdayDateKey(year, 11) < todayKey) {
+    return year + 1;
+  }
+  return year;
+}
+
+function getUpcomingFourthSaturdaysForYear(year) {
+  const todayKey = getTodayKeyInNewYork();
+  const dateKeys = [];
+  for (let monthIndex = 0; monthIndex < 12; monthIndex += 1) {
+    const dateKey = getFourthSaturdayDateKey(year, monthIndex);
+    if (dateKey >= todayKey) dateKeys.push(dateKey);
+  }
+  return dateKeys;
+}
+
+async function fetchEventsPage(cookie, year) {
+  const response = await request(`${baseUrl}/admin/events?year=${year}`, {
+    headers: { cookie }
+  });
+  const body = await response.text();
+  assert.equal(response.status, 200);
+  return body;
+}
+
+function buildBulkScheduleBody(fields) {
+  const body = new URLSearchParams();
+  if (fields._csrf) body.set('_csrf', fields._csrf);
+  body.set('year', String(fields.year));
+  body.set('title', fields.title || '');
+  body.set('location_id', fields.location_id === undefined || fields.location_id === null ? '' : String(fields.location_id));
+  body.set('start_time', fields.start_time || '18:00');
+  body.set('end_time', fields.end_time || '21:00');
+  body.set('arrival_notes', fields.arrival_notes || '');
+  (fields.event_dates || []).forEach(dateKey => body.append('event_dates', dateKey));
+  return body;
+}
+
+async function postBulkSchedule(cookie, fields) {
+  return request(`${baseUrl}/admin/events/bulk`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      ...(cookie ? { cookie } : {})
+    },
+    body: buildBulkScheduleBody(fields),
+    redirect: 'manual'
+  });
+}
+
+test('dashboard flags a past selected event and links to building the next schedule', async () => {
+  const targetYear = getBulkTargetYearForTest();
+  const location = insertLocation({ name: 'Bulk Dashboard Hall' });
+  insertEvent({
+    title: 'Old Euchre Night',
+    event_date: '2020-01-25',
+    location_id: location.id,
+    location_name: location.name
+  });
+  const cookie = await signInAsAdmin();
+
+  const response = await request(`${baseUrl}/admin/dashboard`, { headers: { cookie } });
+  const body = await response.text();
+
+  assert.equal(response.status, 200);
+  assert.match(body, /<span class="status-pill pill-maybe">Past event<\/span>/);
+  assert.match(body, /No upcoming events are scheduled yet\. This event has already passed\./);
+  assert.match(body, new RegExp(`href="/admin/events\\?year=${targetYear}#bulk-schedule"[^>]*>Build ${targetYear} schedule</a>`));
+});
+
+test('GET /admin/events renders the bulk form with accessible fields, slots, and latest-event defaults', async () => {
+  const targetYear = getBulkTargetYearForTest();
+  const remaining = getUpcomingFourthSaturdaysForYear(targetYear);
+  assert.ok(remaining.length > 0);
+  const location = insertLocation({ name: 'Bulk Form Hall' });
+  insertEvent({
+    title: 'Latest Euchre Night',
+    event_date: '2020-01-25',
+    location_id: location.id,
+    location_name: location.name,
+    start_time: '17:30',
+    end_time: '20:30',
+    arrival_notes: 'Old month-specific RSVP note.',
+    notes: 'Old month-specific RSVP note.'
+  });
+  const cookie = await signInAsAdmin();
+
+  const body = await fetchEventsPage(cookie, targetYear);
+
+  assert.match(body, /id="bulk-schedule"/);
+  assert.match(body, new RegExp(`Build ${targetYear} Schedule`));
+  assert.match(body, /Create draft events for the fourth Saturday of each month\. Nothing is published or emailed until you review each event, update any details, publish it, and send invitations\./);
+  assert.match(body, /<label class="form-label" for="bulk-title">Title<\/label>/);
+  assert.match(body, /id="bulk-title"[^>]*name="title"[^>]*required[^>]*value="Latest Euchre Night"/);
+  assert.match(body, /<label class="form-label" for="bulk-location">Location<\/label>/);
+  assert.match(body, new RegExp(`<option value="${location.id}" selected>Bulk Form Hall</option>`));
+  assert.match(body, /<label class="form-label" for="bulk-start-time">Start time<\/label>/);
+  assert.match(body, /id="bulk-start-time"[^>]*value="17:30"/);
+  assert.match(body, /<label class="form-label" for="bulk-end-time">End time<\/label>/);
+  assert.match(body, /id="bulk-end-time"[^>]*value="20:30"/);
+  assert.match(body, /<label class="form-label" for="bulk-arrival-notes">Default event notes \(optional\)<\/label>/);
+  assert.doesNotMatch(body, /Old month-specific RSVP note\./);
+  assert.match(body, /data-bulk-schedule-select="all"/);
+  assert.match(body, /data-bulk-schedule-select="none"/);
+  assert.doesNotMatch(body, /\son(click|submit)\s*=/i);
+
+  for (const dateKey of remaining) {
+    assert.ok(body.includes(`value="${dateKey}"`), `expected bulk checkbox for ${dateKey}`);
+  }
+  assert.match(body, new RegExp(`value="${remaining[0]}"[^>]*checked`));
+  const christmasSlot = remaining.find(dateKey => dateKey.endsWith('-12-25'));
+  if (christmasSlot) {
+    assert.match(body, /Christmas Day/);
+  }
+});
+
+test('GET /admin/events marks already-booked bulk slots as disabled', async () => {
+  const targetYear = getBulkTargetYearForTest();
+  const remaining = getUpcomingFourthSaturdaysForYear(targetYear);
+  assert.ok(remaining.length > 0);
+  const location = insertLocation({ name: 'Booked Slot Hall' });
+  insertEvent({
+    title: 'Already Booked Night',
+    event_date: remaining[0],
+    location_id: location.id,
+    location_name: location.name
+  });
+  const cookie = await signInAsAdmin();
+
+  const body = await fetchEventsPage(cookie, targetYear);
+
+  assert.match(body, new RegExp(`value="${remaining[0]}"[^>]*disabled`));
+  assert.match(body, /Already booked/);
+  assert.doesNotMatch(body, new RegExp(`value="${remaining[0]}"[^>]*checked`));
+});
+
+test('POST /admin/events/bulk requires admin auth and a valid CSRF token', async () => {
+  const targetYear = getBulkTargetYearForTest();
+  const remaining = getUpcomingFourthSaturdaysForYear(targetYear);
+  const location = insertLocation({ name: 'Auth Hall' });
+  const fields = {
+    year: targetYear,
+    title: 'Should Not Be Created',
+    location_id: location.id,
+    event_dates: [remaining[0]]
+  };
+
+  const anonymous = await postBulkSchedule(null, fields);
+  assert.equal(anonymous.status, 302);
+  assert.equal(anonymous.headers.get('location'), '/admin');
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM events').get().count, 0);
+
+  const cookie = await signInAsAdmin();
+  const missingCsrf = await nativeFetch(`${baseUrl}/admin/events/bulk`, {
+    method: 'POST',
+    headers: { cookie, 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: buildBulkScheduleBody(fields),
+    redirect: 'manual'
+  });
+  assert.equal(missingCsrf.status, 403);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM events').get().count, 0);
+});
+
+test('POST /admin/events/bulk creates drafts idempotently and makes the earliest created event the dashboard default', async () => {
+  const targetYear = getBulkTargetYearForTest();
+  const selected = getUpcomingFourthSaturdaysForYear(targetYear).slice(0, 3);
+  assert.ok(selected.length > 0);
+  const location = insertLocation({ name: 'Bulk Create Hall' });
+  const pastEvent = insertEvent({
+    title: 'Preserved Past Night',
+    event_date: '2020-01-25',
+    location_id: location.id,
+    location_name: location.name
+  });
+  const cookie = await signInAsAdmin();
+  const eventsPage = await fetchEventsPage(cookie, targetYear);
+  const csrfToken = extractCsrfToken(eventsPage);
+
+  const fields = {
+    _csrf: csrfToken,
+    year: targetYear,
+    title: 'Bulk Euchre Night',
+    location_id: location.id,
+    start_time: '18:00',
+    end_time: '21:00',
+    arrival_notes: 'Bulk default note.',
+    event_dates: selected
+  };
+  const response = await postBulkSchedule(cookie, fields);
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get('location'), `/admin/events?year=${targetYear}#scheduled-${selected[0]}`);
+
+  for (const dateKey of selected) {
+    const created = db.prepare('SELECT * FROM events WHERE event_date = ?').get(dateKey);
+    assert.ok(created, `expected created draft for ${dateKey}`);
+    assert.equal(created.title, 'Bulk Euchre Night');
+    assert.equal(created.is_published, 0);
+    assert.equal(created.show_public_roster, 0);
+    assert.equal(created.public_slug, null);
+    assert.equal(created.arrival_notes, 'Bulk default note.');
+    assert.equal(created.notes, 'Bulk default note.');
+    assert.equal(created.location_id, location.id);
+  }
+  assert.equal(
+    db.prepare('SELECT COUNT(*) AS count FROM events').get().count,
+    1 + selected.length
+  );
+  const preserved = db.prepare('SELECT * FROM events WHERE id = ?').get(pastEvent.id);
+  assert.equal(preserved.title, 'Preserved Past Night');
+  assert.equal(preserved.event_date, '2020-01-25');
+
+  const firstCreated = db.prepare('SELECT * FROM events WHERE event_date = ?').get(selected[0]);
+  const dashboardResponse = await request(`${baseUrl}/admin/dashboard`, { headers: { cookie } });
+  const dashboardBody = await dashboardResponse.text();
+  assert.equal(dashboardResponse.status, 200);
+  assert.match(dashboardBody, new RegExp(`<option value="${firstCreated.id}" selected>`));
+  assert.match(dashboardBody, /Bulk Euchre Night/);
+  assert.doesNotMatch(dashboardBody, /<span class="status-pill pill-maybe">Past event<\/span>/);
+  assert.doesNotMatch(dashboardBody, /No upcoming events are scheduled yet/);
+
+  const secondResponse = await postBulkSchedule(cookie, fields);
+  assert.equal(secondResponse.status, 302);
+  assert.equal(secondResponse.headers.get('location'), `/admin/events?year=${targetYear}#bulk-schedule`);
+  assert.equal(
+    db.prepare('SELECT COUNT(*) AS count FROM events').get().count,
+    1 + selected.length
+  );
+
+  const afterSecondPage = await fetchEventsPage(cookie, targetYear);
+  assert.match(afterSecondPage, /All selected dates already have an event booked\. No new drafts were created\./);
+});
+
+test('POST /admin/events/bulk validates input, flashes errors, and preserves edits', async () => {
+  const targetYear = getBulkTargetYearForTest();
+  const remaining = getUpcomingFourthSaturdaysForYear(targetYear);
+  assert.ok(remaining.length > 0);
+  const location = insertLocation({ name: 'Validation Hall' });
+  insertEvent({
+    title: 'Baseline Past Night',
+    event_date: '2020-01-25',
+    location_id: location.id,
+    location_name: location.name
+  });
+  const cookie = await signInAsAdmin();
+  const baselineCount = db.prepare('SELECT COUNT(*) AS count FROM events').get().count;
+
+  const cases = [
+    {
+      name: 'empty dates',
+      fields: {
+        year: targetYear,
+        title: 'Preserved Title',
+        location_id: location.id,
+        start_time: '17:30',
+        end_time: '20:30',
+        arrival_notes: 'Preserved note for empty dates.',
+        event_dates: []
+      },
+      message: /Select at least one upcoming date\./,
+      preservedTitle: 'Preserved Title'
+    },
+    {
+      name: 'past-only dates',
+      fields: {
+        year: targetYear,
+        title: 'Past Preserved Title',
+        location_id: location.id,
+        start_time: '17:30',
+        end_time: '20:30',
+        arrival_notes: 'Preserved note for past-only dates.',
+        event_dates: ['2020-01-25']
+      },
+      message: /Select at least one upcoming date\./,
+      preservedTitle: 'Past Preserved Title'
+    },
+    {
+      name: 'missing title',
+      fields: {
+        year: targetYear,
+        title: '',
+        location_id: location.id,
+        start_time: '17:30',
+        end_time: '20:30',
+        arrival_notes: 'Preserved note for missing title.',
+        event_dates: [remaining[0]]
+      },
+      message: /Title, location, and start\/end time are required\./,
+      preservedTitle: null
+    },
+    {
+      name: 'invalid location',
+      fields: {
+        year: targetYear,
+        title: 'Bad Location Title',
+        location_id: 999999,
+        start_time: '17:30',
+        end_time: '20:30',
+        arrival_notes: 'Preserved note for invalid location.',
+        event_dates: [remaining[0]]
+      },
+      message: /That saved location no longer exists\. Choose another one\./,
+      preservedTitle: 'Bad Location Title'
+    },
+    {
+      name: 'end time not after start time',
+      fields: {
+        year: targetYear,
+        title: 'Bad Time Title',
+        location_id: location.id,
+        start_time: '21:00',
+        end_time: '18:00',
+        arrival_notes: 'Preserved note for bad times.',
+        event_dates: [remaining[0]]
+      },
+      message: /End time must be after start time\./,
+      preservedTitle: 'Bad Time Title'
+    }
+  ];
+
+  for (const testCase of cases) {
+    const response = await postBulkSchedule(cookie, testCase.fields);
+    assert.equal(response.status, 302, testCase.name);
+    assert.equal(
+      response.headers.get('location'),
+      `/admin/events?year=${targetYear}#bulk-schedule`,
+      testCase.name
+    );
+    assert.equal(
+      db.prepare('SELECT COUNT(*) AS count FROM events').get().count,
+      baselineCount,
+      testCase.name
+    );
+
+    const page = await fetchEventsPage(cookie, targetYear);
+    assert.match(page, testCase.message, testCase.name);
+    if (testCase.preservedTitle) {
+      assert.ok(page.includes(`value="${testCase.preservedTitle}"`), testCase.name);
+    }
+    assert.match(
+      page,
+      new RegExp(`id="bulk-start-time"[^>]*value="${testCase.fields.start_time}"`),
+      `${testCase.name}: preserved start_time`
+    );
+    assert.match(
+      page,
+      new RegExp(`id="bulk-end-time"[^>]*value="${testCase.fields.end_time}"`),
+      `${testCase.name}: preserved end_time`
+    );
+    if (testCase.fields.location_id === location.id) {
+      assert.match(
+        page,
+        new RegExp(`<option value="${location.id}" selected>Validation Hall</option>`),
+        `${testCase.name}: preserved location_id`
+      );
+    } else {
+      assert.doesNotMatch(
+        page,
+        new RegExp(`<option value="${location.id}" selected>Validation Hall</option>`),
+        `${testCase.name}: preserved invalid location_id`
+      );
+    }
+    assert.ok(
+      page.includes(testCase.fields.arrival_notes),
+      `${testCase.name}: preserved arrival_notes`
+    );
+    const preservedSlotDates = (testCase.fields.event_dates || [])
+      .filter(dateKey => remaining.includes(dateKey));
+    if (preservedSlotDates.length > 0) {
+      for (const dateKey of preservedSlotDates) {
+        assert.match(
+          page,
+          new RegExp(`value="${dateKey}"[^>]*checked`),
+          `${testCase.name}: preserved selected date ${dateKey}`
+        );
+      }
+    } else {
+      assert.doesNotMatch(
+        page,
+        new RegExp(`value="${remaining[0]}"[^>]*checked`),
+        `${testCase.name}: no slot date should be checked`
+      );
+    }
+    assert.match(page, /role="alert" class="form-field-error">/, testCase.name);
+  }
+});
+
+test('POST /admin/events/bulk rejects off-year and non-fourth-Saturday dates and creates no rows', async () => {
+  const targetYear = getBulkTargetYearForTest();
+  const remaining = getUpcomingFourthSaturdaysForYear(targetYear);
+  assert.ok(remaining.length > 0);
+  const location = insertLocation({ name: 'Allowlist Hall' });
+  const cookie = await signInAsAdmin();
+  const baselineCount = db.prepare('SELECT COUNT(*) AS count FROM events').get().count;
+
+  // The Tuesday after the first remaining fourth Saturday is in the target
+  // year but is not a fourth Saturday.
+  const tuesdayDate = new Date(`${remaining[0]}T12:00:00`);
+  tuesdayDate.setDate(tuesdayDate.getDate() + 3);
+  const tuesdayKey = [
+    tuesdayDate.getFullYear(),
+    String(tuesdayDate.getMonth() + 1).padStart(2, '0'),
+    String(tuesdayDate.getDate()).padStart(2, '0')
+  ].join('-');
+  assert.equal(tuesdayDate.getDay(), 2);
+  assert.ok(tuesdayKey.startsWith(`${targetYear}-`));
+  assert.ok(!remaining.includes(tuesdayKey));
+
+  // A fourth Saturday in the following year is off-year for this submission.
+  const offYearKey = getFourthSaturdayDateKey(targetYear + 1, 0);
+  assert.ok(offYearKey.startsWith(`${targetYear + 1}-`));
+  assert.ok(!remaining.includes(offYearKey));
+
+  for (const badDateKey of [tuesdayKey, offYearKey]) {
+    const response = await postBulkSchedule(cookie, {
+      year: targetYear,
+      title: 'Should Not Be Created',
+      location_id: location.id,
+      start_time: '18:00',
+      end_time: '21:00',
+      arrival_notes: 'Rejected by the allowlist.',
+      event_dates: [badDateKey]
+    });
+    assert.equal(response.status, 302, badDateKey);
+    assert.equal(
+      response.headers.get('location'),
+      `/admin/events?year=${targetYear}#bulk-schedule`,
+      badDateKey
+    );
+    assert.equal(
+      db.prepare('SELECT COUNT(*) AS count FROM events').get().count,
+      baselineCount,
+      badDateKey
+    );
+    assert.equal(
+      db.prepare('SELECT * FROM events WHERE event_date = ?').get(badDateKey),
+      undefined,
+      badDateKey
+    );
+
+    const page = await fetchEventsPage(cookie, targetYear);
+    assert.match(
+      page,
+      new RegExp(`Select only upcoming fourth-Saturday dates for ${targetYear}\\.`),
+      badDateKey
+    );
+    assert.match(page, /role="alert" class="form-field-error">/, badDateKey);
+  }
+});
+
+test('POST /admin/events/bulk is not blocked by a [TEST] event on the same date', async () => {
+  const targetYear = getBulkTargetYearForTest();
+  const remaining = getUpcomingFourthSaturdaysForYear(targetYear);
+  assert.ok(remaining.length > 0);
+  const location = insertLocation({ name: 'Test Slot Hall' });
+  insertEvent({
+    title: '[TEST] Bulk Test Night',
+    event_date: remaining[0],
+    location_id: location.id,
+    location_name: location.name
+  });
+  const cookie = await signInAsAdmin();
+  const csrfToken = extractCsrfToken(await fetchEventsPage(cookie, targetYear));
+  const baselineCount = db.prepare('SELECT COUNT(*) AS count FROM events').get().count;
+
+  const response = await postBulkSchedule(cookie, {
+    _csrf: csrfToken,
+    year: targetYear,
+    title: 'Real Bulk Night',
+    location_id: location.id,
+    start_time: '18:00',
+    end_time: '21:00',
+    arrival_notes: 'Real draft alongside the test event.',
+    event_dates: [remaining[0]]
+  });
+  assert.equal(response.status, 302);
+  assert.equal(
+    response.headers.get('location'),
+    `/admin/events?year=${targetYear}#scheduled-${remaining[0]}`
+  );
+
+  const rows = db.prepare('SELECT * FROM events WHERE event_date = ?').all(remaining[0]);
+  assert.equal(rows.length, 2);
+  const realRow = rows.find(row => row.title === 'Real Bulk Night');
+  assert.ok(realRow, 'expected the real draft beside the [TEST] event');
+  assert.equal(realRow.is_published, 0);
+  assert.ok(rows.some(row => row.title === '[TEST] Bulk Test Night'));
+  assert.equal(
+    db.prepare('SELECT COUNT(*) AS count FROM events').get().count,
+    baselineCount + 1
+  );
 });
