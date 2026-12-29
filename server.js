@@ -6,7 +6,6 @@ const session = require('express-session');
 const helmet = require('helmet');
 const path = require('path');
 const fs = require('fs');
-const crypto = require('crypto');
 
 const db = require('./db/database');
 const publicRoutes = require('./routes/public');
@@ -14,6 +13,7 @@ const adminRoutes = require('./routes/admin');
 const { startReminderWorker } = require('./services/reminders');
 const { startRsvpSummaryWorker } = require('./services/rsvp-summary');
 const { getUploadsDir } = require('./services/uploads');
+const { csrfMiddleware, validateCsrfTokenUnlessDeferred } = require('./middleware/csrf');
 
 // ── Upload magic-byte verification ─────────────────────────────
 function verifyMagicBytes(buffer, ext) {
@@ -258,35 +258,12 @@ app.use(session({
 }));
 
 // ── CSRF middleware (custom, session-backed) ─────────────────
-function generateCsrfToken() {
-  return crypto.randomBytes(32).toString('base64url');
-}
-
-function csrfMiddleware(req, res, next) {
-  if (!req.session.csrfToken) {
-    req.session.csrfToken = generateCsrfToken();
-  }
-  res.locals._csrf = req.session.csrfToken;
-  next();
-}
-
-function validateCsrfToken(req, res, next) {
-  const safeMethods = ['GET', 'HEAD', 'OPTIONS'];
-  if (safeMethods.includes(req.method)) {
-    return next();
-  }
-
-  const submitted = req.body && req.body._csrf || req.headers['x-csrf-token'];
-  if (!submitted || submitted !== req.session.csrfToken) {
-    if (req.xhr) {
-      return res.status(403).json({ error: 'Invalid or missing CSRF token.' });
-    }
-    return res.status(403).send(
-      '<h1 style="font-family:sans-serif;padding:2rem">Invalid or missing CSRF token. Refresh the page and try again.</h1>'
-    );
-  }
-  next();
-}
+// Validation is deferred only for POST multipart/form-data requests to
+// /admin/locations and /admin/locations/:id/update, whose req.body is not
+// available until multer parses it; routes/admin.js re-validates with
+// validateCsrfToken immediately after locationUpload (and cleans up any
+// uploaded file on failure). All other /admin mutating routes are
+// validated here, before any handler runs.
 
 // ── Routes ───────────────────────────────────────────────────
 app.use('/', publicRoutes);
@@ -297,7 +274,7 @@ app.use('/admin', (req, res, next) => {
   next();
 });
 app.use('/admin', csrfMiddleware);
-app.use('/admin', validateCsrfToken);
+app.use('/admin', validateCsrfTokenUnlessDeferred);
 app.use('/admin', adminRoutes);
 
 // ── 404 ──────────────────────────────────────────────────────

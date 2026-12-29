@@ -2781,6 +2781,295 @@ test('location manager delete preserves event venue snapshots for locations alre
   assert.equal(fs.existsSync(locationPath), true);
 });
 
+// ── UX-02: real multipart venue forms (nativeFetch, no x-csrf-token header) ──
+// These tests deliberately bypass the `request` wrapper above, which
+// injects an x-csrf-token header and would mask the original bug where
+// server-level CSRF validation ran before multer parsed req.body.
+async function fetchLocationsCsrfToken(cookie) {
+  const response = await nativeFetch(`${baseUrl}/admin/locations`, {
+    headers: { cookie }
+  });
+  assert.equal(response.status, 200);
+  return extractCsrfToken(await response.text());
+}
+
+function listUploadedFiles() {
+  return fs.readdirSync(process.env.UPLOADS_DIR).sort();
+}
+
+function makeVenuePhotoBlob() {
+  const png = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=',
+    'base64'
+  );
+  return new Blob([png], { type: 'image/png' });
+}
+
+function postVenueFormData(url, form, cookie) {
+  return nativeFetch(url, {
+    method: 'POST',
+    headers: cookie ? { cookie } : {},
+    body: form,
+    redirect: 'manual'
+  });
+}
+
+test('multipart venue create without a photo succeeds with _csrf form field and no CSRF header', async () => {
+  const cookie = await signInAsAdmin();
+  const csrfToken = await fetchLocationsCsrfToken(cookie);
+
+  const form = new FormData();
+  form.set('_csrf', csrfToken);
+  form.set('name', 'Multipart Hall');
+  form.set('address', '456 Multipart Ave\nDunedin, FL 34698');
+
+  const response = await postVenueFormData(`${baseUrl}/admin/locations`, form, cookie);
+
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get('location'), '/admin/locations');
+  const location = db.prepare('SELECT * FROM locations WHERE name = ?').get('Multipart Hall');
+  assert.ok(location);
+  assert.equal(location.address, '456 Multipart Ave\nDunedin, FL 34698');
+  assert.equal(location.location_image, null);
+  assert.deepEqual(listUploadedFiles(), []);
+});
+
+test('multipart venue create with a valid image upload succeeds and stores the file', async () => {
+  const cookie = await signInAsAdmin();
+  const csrfToken = await fetchLocationsCsrfToken(cookie);
+
+  const form = new FormData();
+  form.set('_csrf', csrfToken);
+  form.set('name', 'Photo Hall');
+  form.set('address', '789 Photo Blvd\nDunedin, FL 34698');
+  form.set('location_image', makeVenuePhotoBlob(), 'venue.png');
+
+  const response = await postVenueFormData(`${baseUrl}/admin/locations`, form, cookie);
+
+  assert.equal(response.status, 302);
+  const location = db.prepare('SELECT * FROM locations WHERE name = ?').get('Photo Hall');
+  assert.ok(location);
+  assert.match(location.location_image, /^location_image-.*\.png$/);
+  assert.equal(fs.existsSync(path.join(process.env.UPLOADS_DIR, location.location_image)), true);
+  assert.deepEqual(listUploadedFiles(), [location.location_image]);
+});
+
+test('multipart venue update without a photo succeeds', async () => {
+  const cookie = await signInAsAdmin();
+  const location = insertLocation({ name: 'Before Update Hall' });
+  const csrfToken = await fetchLocationsCsrfToken(cookie);
+
+  const form = new FormData();
+  form.set('_csrf', csrfToken);
+  form.set('name', 'After Update Hall');
+  form.set('address', '111 Updated Way\nDunedin, FL 34698');
+
+  const response = await postVenueFormData(
+    `${baseUrl}/admin/locations/${location.id}/update`,
+    form,
+    cookie
+  );
+
+  assert.equal(response.status, 302);
+  const updated = db.prepare('SELECT * FROM locations WHERE id = ?').get(location.id);
+  assert.equal(updated.name, 'After Update Hall');
+  assert.equal(updated.address, '111 Updated Way\nDunedin, FL 34698');
+  assert.equal(updated.location_image, null);
+  assert.deepEqual(listUploadedFiles(), []);
+});
+
+test('multipart venue update with a photo succeeds and stores the file', async () => {
+  const cookie = await signInAsAdmin();
+  const location = insertLocation({ name: 'Old Name Hall' });
+  const csrfToken = await fetchLocationsCsrfToken(cookie);
+
+  const form = new FormData();
+  form.set('_csrf', csrfToken);
+  form.set('name', 'New Photo Hall');
+  form.set('address', location.address);
+  form.set('location_image', makeVenuePhotoBlob(), 'updated-venue.png');
+
+  const response = await postVenueFormData(
+    `${baseUrl}/admin/locations/${location.id}/update`,
+    form,
+    cookie
+  );
+
+  assert.equal(response.status, 302);
+  const updated = db.prepare('SELECT * FROM locations WHERE id = ?').get(location.id);
+  assert.equal(updated.name, 'New Photo Hall');
+  assert.match(updated.location_image, /^location_image-.*\.png$/);
+  assert.equal(fs.existsSync(path.join(process.env.UPLOADS_DIR, updated.location_image)), true);
+  assert.deepEqual(listUploadedFiles(), [updated.location_image]);
+});
+
+test('invalid CSRF token on multipart venue create with a file leaves zero DB rows and zero files', async () => {
+  const cookie = await signInAsAdmin();
+
+  const form = new FormData();
+  form.set('_csrf', 'invalid-token');
+  form.set('name', 'Forged Hall');
+  form.set('address', '1 Forged St\nDunedin, FL 34698');
+  form.set('location_image', makeVenuePhotoBlob(), 'forged.png');
+
+  const response = await postVenueFormData(`${baseUrl}/admin/locations`, form, cookie);
+  const body = await response.text();
+
+  assert.equal(response.status, 403);
+  assert.match(body, /Invalid or missing CSRF token/);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM locations').get().count, 0);
+  assert.deepEqual(listUploadedFiles(), []);
+});
+
+test('invalid CSRF token on multipart venue update with a file leaves DB unchanged and no new files', async () => {
+  const cookie = await signInAsAdmin();
+  const location = insertLocation({ name: 'Unchanged Hall', location_image: 'existing-venue.png' });
+  fs.writeFileSync(path.join(process.env.UPLOADS_DIR, 'existing-venue.png'), 'existing image');
+
+  const form = new FormData();
+  form.set('_csrf', 'invalid-token');
+  form.set('name', 'Forged Update Hall');
+  form.set('address', '2 Forged St\nDunedin, FL 34698');
+  form.set('location_image', makeVenuePhotoBlob(), 'forged-update.png');
+
+  const response = await postVenueFormData(
+    `${baseUrl}/admin/locations/${location.id}/update`,
+    form,
+    cookie
+  );
+
+  assert.equal(response.status, 403);
+  const unchanged = db.prepare('SELECT * FROM locations WHERE id = ?').get(location.id);
+  assert.equal(unchanged.name, 'Unchanged Hall');
+  assert.equal(unchanged.location_image, 'existing-venue.png');
+  assert.deepEqual(listUploadedFiles(), ['existing-venue.png']);
+});
+
+test('invalid venue submission on multipart create with a file leaves zero DB rows and zero files', async () => {
+  const cookie = await signInAsAdmin();
+  const csrfToken = await fetchLocationsCsrfToken(cookie);
+
+  const form = new FormData();
+  form.set('_csrf', csrfToken);
+  form.set('address', '123 Main St\nDunedin, FL 34698');
+  form.set('location_image', makeVenuePhotoBlob(), 'orphan.png');
+  // name intentionally missing
+
+  const response = await postVenueFormData(`${baseUrl}/admin/locations`, form, cookie);
+
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get('location'), '/admin/locations');
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM locations').get().count, 0);
+  assert.deepEqual(listUploadedFiles(), []);
+
+  const page = await nativeFetch(`${baseUrl}/admin/locations`, { headers: { cookie } });
+  assert.match(await page.text(), /Location name and address are required\./);
+});
+
+test('invalid venue submission on multipart update with a file leaves DB unchanged and no new files', async () => {
+  const cookie = await signInAsAdmin();
+  const location = insertLocation({ name: 'Keep This Hall', location_image: 'keep-venue.png' });
+  fs.writeFileSync(path.join(process.env.UPLOADS_DIR, 'keep-venue.png'), 'existing image');
+  const csrfToken = await fetchLocationsCsrfToken(cookie);
+
+  const form = new FormData();
+  form.set('_csrf', csrfToken);
+  form.set('name', '');
+  form.set('address', '');
+  form.set('location_image', makeVenuePhotoBlob(), 'should-not-stay.png');
+
+  const response = await postVenueFormData(
+    `${baseUrl}/admin/locations/${location.id}/update`,
+    form,
+    cookie
+  );
+
+  assert.equal(response.status, 302);
+  const unchanged = db.prepare('SELECT * FROM locations WHERE id = ?').get(location.id);
+  assert.equal(unchanged.name, 'Keep This Hall');
+  assert.equal(unchanged.location_image, 'keep-venue.png');
+  assert.deepEqual(listUploadedFiles(), ['keep-venue.png']);
+});
+
+test('multer rejects a non-image venue upload with a flash redirect and no DB row or file', async () => {
+  const cookie = await signInAsAdmin();
+  const csrfToken = await fetchLocationsCsrfToken(cookie);
+
+  const form = new FormData();
+  form.set('_csrf', csrfToken);
+  form.set('name', 'Text File Hall');
+  form.set('address', '9 Text St\nDunedin, FL 34698');
+  form.set('location_image', new Blob(['not an image'], { type: 'text/plain' }), 'notes.txt');
+
+  const response = await postVenueFormData(`${baseUrl}/admin/locations`, form, cookie);
+
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get('location'), '/admin/locations');
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM locations').get().count, 0);
+  assert.deepEqual(listUploadedFiles(), []);
+
+  const page = await nativeFetch(`${baseUrl}/admin/locations`, { headers: { cookie } });
+  assert.match(await page.text(), /Only image files are allowed\./);
+});
+
+test('multer rejects an over-8MB venue upload with a flash redirect and no DB row or file', async () => {
+  const cookie = await signInAsAdmin();
+  const csrfToken = await fetchLocationsCsrfToken(cookie);
+
+  const form = new FormData();
+  form.set('_csrf', csrfToken);
+  form.set('name', 'Huge Hall');
+  form.set('address', '10 Huge St\nDunedin, FL 34698');
+  form.set(
+    'location_image',
+    new Blob([new Uint8Array(8 * 1024 * 1024 + 1)], { type: 'image/png' }),
+    'huge.png'
+  );
+
+  const response = await postVenueFormData(`${baseUrl}/admin/locations`, form, cookie);
+
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get('location'), '/admin/locations');
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM locations').get().count, 0);
+  assert.deepEqual(listUploadedFiles(), []);
+
+  const page = await nativeFetch(`${baseUrl}/admin/locations`, { headers: { cookie } });
+  assert.match(await page.text(), /too large/);
+});
+
+test('unauthenticated multipart venue create writes no file and creates no DB row', async () => {
+  const form = new FormData();
+  form.set('_csrf', 'anything');
+  form.set('name', 'Anonymous Hall');
+  form.set('address', '3 Anonymous St\nDunedin, FL 34698');
+  form.set('location_image', makeVenuePhotoBlob(), 'anonymous.png');
+
+  const response = await postVenueFormData(`${baseUrl}/admin/locations`, form, null);
+
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get('location'), '/admin');
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM locations').get().count, 0);
+  assert.deepEqual(listUploadedFiles(), []);
+});
+
+test('multipart requests to non-multipart admin routes keep strict pre-parse CSRF validation', async () => {
+  const cookie = await signInAsAdmin();
+  const location = insertLocation({ name: 'Strict Delete Hall' });
+
+  const form = new FormData();
+  form.set('_csrf', 'invalid-token');
+  form.set('name', location.name);
+
+  const response = await postVenueFormData(
+    `${baseUrl}/admin/locations/${location.id}/delete`,
+    form,
+    cookie
+  );
+
+  assert.equal(response.status, 403);
+  assert.ok(db.prepare('SELECT * FROM locations WHERE id = ?').get(location.id));
+});
+
 test('stats page shows a placeholder instead of 1.0 for participants with no responses', async () => {
   insertParticipant();
   insertEvent();

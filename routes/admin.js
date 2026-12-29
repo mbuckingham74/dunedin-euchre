@@ -10,6 +10,11 @@ const { v4: uuidv4 } = require('uuid');
 const db = require('../db/database');
 const { requireAdmin } = require('../middleware/auth');
 const {
+  hasValidCsrfToken,
+  sendCsrfForbidden,
+  validateCsrfToken
+} = require('../middleware/csrf');
+const {
   FROM,
   ROSTER_FROM,
   sendMagicLink,
@@ -565,6 +570,41 @@ function cleanupUploadedFiles(files) {
   for (const filename of getUploadedFilenames(files)) {
     removeUploadedFile(filename);
   }
+}
+
+// Wrap locationUpload so multer errors (non-image file, >8MB, unexpected
+// field) flash and redirect instead of falling through to the 500 handler,
+// and any file multer managed to write before failing is removed.
+function handleLocationUpload(req, res, next) {
+  locationUpload(req, res, error => {
+    if (!error) {
+      return next();
+    }
+
+    cleanupUploadedFiles(req.files);
+    if (req.session) {
+      req.session.flash = error.code === 'LIMIT_FILE_SIZE'
+        ? 'That image is too large. Please choose an image under 8 MB.'
+        : error.message === 'Only image files are allowed.'
+          ? 'Only image files are allowed.'
+          : 'Unable to upload that file. Please try a different image.';
+    }
+    return res.redirect('/admin/locations');
+  });
+}
+
+// Server-level CSRF validation is deferred for these multipart routes
+// until multer has parsed req.body (see middleware/csrf.js). Run
+// validateCsrfToken immediately after locationUpload, before any DB
+// write or handler logic. The pre-check only exists so a failed token
+// can remove the just-uploaded file before the 403 is sent, leaving
+// zero orphan files and zero DB changes.
+function validateCsrfTokenAfterLocationUpload(req, res, next) {
+  if (!hasValidCsrfToken(req)) {
+    cleanupUploadedFiles(req.files);
+    return sendCsrfForbidden(req, res);
+  }
+  return validateCsrfToken(req, res, next);
 }
 
 function countUploadedFileReferences(filename, options = {}) {
@@ -1553,7 +1593,10 @@ router.get('/locations', requireAdmin, (req, res) => {
 });
 
 // ── POST /admin/locations ───────────────────────────────────
-router.post('/locations', requireAdmin, locationUpload, (req, res) => {
+// requireAdmin runs before handleLocationUpload so unauthenticated
+// requests never write a file; CSRF is validated immediately after
+// multer parses the multipart body, before the handler/DB write.
+router.post('/locations', requireAdmin, handleLocationUpload, validateCsrfTokenAfterLocationUpload, (req, res) => {
   const locationInput = normalizeLocationInput(req.body);
   const uploadedLocationImage = getUploadedFilename(req.files, 'location_image');
   const validationError = getLocationValidationError(locationInput);
@@ -1598,7 +1641,7 @@ router.post('/locations', requireAdmin, locationUpload, (req, res) => {
 });
 
 // ── POST /admin/locations/:id/update ────────────────────────
-router.post('/locations/:id/update', requireAdmin, locationUpload, (req, res) => {
+router.post('/locations/:id/update', requireAdmin, handleLocationUpload, validateCsrfTokenAfterLocationUpload, (req, res) => {
   const existing = getLocationById(req.params.id);
   if (!existing) {
     cleanupUploadedFiles(req.files);
