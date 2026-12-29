@@ -2563,7 +2563,7 @@ test('invite-status page refreshes live activity via the SMTP2GO API base, never
   const previousApiKey = process.env.SMTP2GO_API_KEY;
   const previousApiBase = process.env.SMTP2GO_API_BASE_URL;
   const previousFetch = global.fetch;
-  process.env.SMTP2GO_API_KEY = 'test-key';
+  process.env.SMTP2GO_API_KEY = crypto.randomBytes(16).toString('hex');
   delete process.env.SMTP2GO_API_BASE_URL;
   global.fetch = async (url, init) => {
     const target = String(url);
