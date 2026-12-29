@@ -10,6 +10,11 @@ const { v4: uuidv4 } = require('uuid');
 const db = require('../db/database');
 const { requireAdmin } = require('../middleware/auth');
 const {
+  hasValidCsrfToken,
+  sendCsrfForbidden,
+  validateCsrfToken
+} = require('../middleware/csrf');
+const {
   FROM,
   ROSTER_FROM,
   sendMagicLink,
@@ -49,7 +54,9 @@ const {
 const {
   buildMonthlyEventHistory,
   getArrivalNotes,
+  getEventStartLabel,
   getEventTitle,
+  hasEventStarted,
   isEventPublished,
   isPublicRosterVisible,
   parsePublicSlugInput
@@ -567,6 +574,44 @@ function cleanupUploadedFiles(files) {
   }
 }
 
+// Wrap locationUpload so multer errors (non-image file, >8MB, unexpected
+// field) flash and redirect instead of falling through to the 500 handler,
+// and any file multer managed to write before failing is removed.
+function handleLocationUpload(req, res, next) {
+  locationUpload(req, res, error => {
+    if (!error) {
+      return next();
+    }
+
+    cleanupUploadedFiles(req.files);
+    if (!hasValidCsrfToken(req)) {
+      return sendCsrfForbidden(req, res);
+    }
+    if (req.session) {
+      req.session.flash = error.code === 'LIMIT_FILE_SIZE'
+        ? 'That image is too large. Please choose an image under 8 MB.'
+        : error.message === 'Only image files are allowed.'
+          ? 'Only image files are allowed.'
+          : 'Unable to upload that file. Please try a different image.';
+    }
+    return res.redirect('/admin/locations');
+  });
+}
+
+// Server-level CSRF validation is deferred for these multipart routes
+// until multer has parsed req.body (see middleware/csrf.js). Run
+// validateCsrfToken immediately after locationUpload, before any DB
+// write or handler logic. The pre-check only exists so a failed token
+// can remove the just-uploaded file before the 403 is sent, leaving
+// zero orphan files and zero DB changes.
+function validateCsrfTokenAfterLocationUpload(req, res, next) {
+  if (!hasValidCsrfToken(req)) {
+    cleanupUploadedFiles(req.files);
+    return sendCsrfForbidden(req, res);
+  }
+  return validateCsrfToken(req, res, next);
+}
+
 function countUploadedFileReferences(filename, options = {}) {
   if (!filename) return 0;
 
@@ -843,6 +888,25 @@ function buildInvitePreviewPath(eventId, participantId = null) {
   return `/admin/event/${eventId}/invite-preview${query}`;
 }
 
+function buildAdminPreviewPath(eventId, participantId) {
+  return `/admin/event/${eventId}/preview?participantId=${encodeURIComponent(participantId)}`;
+}
+
+function allowSameOriginFraming(res) {
+  res.set('X-Frame-Options', 'SAMEORIGIN');
+  const existingCsp = res.get('Content-Security-Policy');
+  if (existingCsp) {
+    const withoutFrameAncestors = existingCsp
+      .split(';')
+      .map(directive => directive.trim())
+      .filter(directive => directive && !/^frame-ancestors\s/i.test(directive))
+      .join('; ');
+    res.set('Content-Security-Policy', `${withoutFrameAncestors}; frame-ancestors 'self'`);
+  } else {
+    res.set('Content-Security-Policy', "frame-ancestors 'self'");
+  }
+}
+
 function buildInviteStatusPath(eventId) {
   return `/admin/event/${eventId}/invite-status`;
 }
@@ -901,7 +965,30 @@ function getInviteStatusTone(group) {
   if (group === 'delivered') return 'pill-yes';
   if (group === 'issue') return 'pill-no';
   if (group === 'pending') return 'pill-maybe';
+  if (group === 'unknown') return 'pill-unknown';
   return 'pill-none';
+}
+
+function isAmbiguousInviteSendError(error) {
+  // SMTP2GO timeouts / transport errors / 5xx / incomplete responses set
+  // `ambiguous` (the provider may have accepted the send). A blocked
+  // duplicate throws `email_delivery_ambiguous_error` instead, which is
+  // likewise an uncertain outcome, not a confirmed rejection.
+  return Boolean(error && (error.ambiguous || error.name === 'email_delivery_ambiguous_error'));
+}
+
+function buildBulkInviteReceipt({ accepted = 0, unknown = 0, failed = 0 } = {}) {
+  const parts = [];
+  if (accepted > 0 || (unknown === 0 && failed === 0)) {
+    parts.push(`${accepted} accepted by provider`);
+  }
+  if (unknown > 0) {
+    parts.push(`${unknown} outcome unknown (check Invite Delivery before resending)`);
+  }
+  if (failed > 0) {
+    parts.push(`${failed} failed`);
+  }
+  return `Invites processed: ${parts.join(', ')}.`;
 }
 
 function getParticipantResponseTone(response) {
@@ -1393,11 +1480,16 @@ router.post('/event/:id/quick-add-participant', requireAdmin, async (req, res) =
       participantId: participant.id,
       participantEmail: participant.email,
       participantStatus: creation.status,
-      inviteSent: true
+      inviteSent: true,
+      inviteOutcome: 'accepted',
+      inviteAccepted: true,
+      inviteUnknown: false,
+      inviteFailed: false
     }, req);
 
-    req.session.flash = `${participant.name} ${rosterActionLabel}, and the invite was sent.`;
+    req.session.flash = `${participant.name} ${rosterActionLabel}, and the invite was accepted by provider.`;
   } catch (error) {
+    const outcomeUnknown = isAmbiguousInviteSendError(error);
     console.error(`Failed to send quick invite to ${participant.email}:`, error.message);
 
     writeAuditLog('quick-add-participant', {
@@ -1406,12 +1498,18 @@ router.post('/event/:id/quick-add-participant', requireAdmin, async (req, res) =
       participantEmail: participant.email,
       participantStatus: creation.status,
       inviteSent: false,
+      inviteOutcome: outcomeUnknown ? 'unknown' : 'failed',
+      inviteAccepted: false,
+      inviteUnknown: outcomeUnknown,
+      inviteFailed: !outcomeUnknown,
       inviteError: error.message
     }, req);
 
     req.session.flash = {
       type: 'error',
-      message: `${participant.name} ${rosterActionLabel}, but the invite could not be sent right now.`
+      message: outcomeUnknown
+        ? `${participant.name} ${rosterActionLabel}, but the invite outcome is unknown — check Invite Delivery before resending.`
+        : `${participant.name} ${rosterActionLabel}, but the invite failed (the provider did not accept it).`
     };
   }
 
@@ -1442,6 +1540,7 @@ router.post('/event/:id/send-selected-invites', requireAdmin, async (req, res) =
   }
 
   const sentParticipants = [];
+  const unknownParticipants = [];
   const failedParticipants = [];
 
   for (const [index, participant] of participants.entries()) {
@@ -1454,7 +1553,11 @@ router.post('/event/:id/send-selected-invites', requireAdmin, async (req, res) =
       sentParticipants.push(participant);
     } catch (sendError) {
       console.error(`Failed to send quick invite to ${participant.email}:`, sendError.message);
-      failedParticipants.push(participant);
+      if (isAmbiguousInviteSendError(sendError)) {
+        unknownParticipants.push(participant);
+      } else {
+        failedParticipants.push(participant);
+      }
     }
   }
 
@@ -1462,33 +1565,42 @@ router.post('/event/:id/send-selected-invites', requireAdmin, async (req, res) =
     eventId: event.id,
     participantIds: participants.map(participant => participant.id),
     sentParticipantIds: sentParticipants.map(participant => participant.id),
-    failedParticipantIds: failedParticipants.map(participant => participant.id)
+    acceptedParticipantIds: sentParticipants.map(participant => participant.id),
+    unknownParticipantIds: unknownParticipants.map(participant => participant.id),
+    failedParticipantIds: failedParticipants.map(participant => participant.id),
+    sent: sentParticipants.length,
+    accepted: sentParticipants.length,
+    unknown: unknownParticipants.length,
+    failed: failedParticipants.length
   }, req);
 
-  if (failedParticipants.length === 0) {
+  const messageParts = [];
+  if (sentParticipants.length > 0) {
     const targetNames = buildInviteTargetMessage(sentParticipants);
-    req.session.flash = sentParticipants.length === 1
-      ? `Invite sent to ${targetNames}.`
-      : `Invites sent to ${targetNames}.`;
-    return res.redirect(redirectPath);
+    messageParts.push(sentParticipants.length === 1
+      ? `Invite accepted by provider for ${targetNames}.`
+      : `Invites accepted by provider for ${targetNames}.`);
+  }
+  if (unknownParticipants.length > 0) {
+    const targetNames = buildInviteTargetMessage(unknownParticipants);
+    messageParts.push(`Outcome unknown for ${targetNames} — check Invite Delivery before resending.`);
+  }
+  if (failedParticipants.length > 0) {
+    const targetNames = buildInviteTargetMessage(failedParticipants);
+    messageParts.push(failedParticipants.length === 1
+      ? `Invite failed for ${targetNames} (the provider did not accept it).`
+      : `Invites failed for ${targetNames} (the provider did not accept them).`);
   }
 
-  const failedNames = buildInviteTargetMessage(failedParticipants);
-  if (sentParticipants.length === 0) {
+  const receiptMessage = messageParts.join(' ');
+  if (unknownParticipants.length === 0 && failedParticipants.length === 0) {
+    req.session.flash = receiptMessage;
+  } else {
     req.session.flash = {
       type: 'error',
-      message: failedParticipants.length === 1
-        ? `Unable to send the invite to ${failedNames}.`
-        : `Unable to send invites to ${failedNames}.`
+      message: receiptMessage
     };
-    return res.redirect(redirectPath);
   }
-
-  const sentNames = buildInviteTargetMessage(sentParticipants);
-  req.session.flash = {
-    type: 'error',
-    message: `Invites sent to ${sentNames}. Unable to send to ${failedNames}.`
-  };
   return res.redirect(redirectPath);
 });
 
@@ -1553,7 +1665,10 @@ router.get('/locations', requireAdmin, (req, res) => {
 });
 
 // ── POST /admin/locations ───────────────────────────────────
-router.post('/locations', requireAdmin, locationUpload, (req, res) => {
+// requireAdmin runs before handleLocationUpload so unauthenticated
+// requests never write a file; CSRF is validated immediately after
+// multer parses the multipart body, before the handler/DB write.
+router.post('/locations', requireAdmin, handleLocationUpload, validateCsrfTokenAfterLocationUpload, (req, res) => {
   const locationInput = normalizeLocationInput(req.body);
   const uploadedLocationImage = getUploadedFilename(req.files, 'location_image');
   const validationError = getLocationValidationError(locationInput);
@@ -1598,7 +1713,7 @@ router.post('/locations', requireAdmin, locationUpload, (req, res) => {
 });
 
 // ── POST /admin/locations/:id/update ────────────────────────
-router.post('/locations/:id/update', requireAdmin, locationUpload, (req, res) => {
+router.post('/locations/:id/update', requireAdmin, handleLocationUpload, validateCsrfTokenAfterLocationUpload, (req, res) => {
   const existing = getLocationById(req.params.id);
   if (!existing) {
     cleanupUploadedFiles(req.files);
@@ -2214,6 +2329,9 @@ router.post('/testing/reset-event', requireAdmin, (req, res) => {
 });
 
 // ── GET /admin/event/:id/preview ────────────────────────────
+// Organizer preview renders the guest RSVP view directly in preview
+// mode behind admin auth. It never redirects to (or embeds) the live
+// guest RSVP URL, so preview interactions cannot overwrite real RSVPs.
 router.get('/event/:id/preview', requireAdmin, (req, res) => {
   const event = getEventById(req.params.id);
   if (!event) {
@@ -2225,7 +2343,37 @@ router.get('/event/:id/preview', requireAdmin, (req, res) => {
     return res.status(404).send('<h1 style="font-family:sans-serif;padding:2rem">Participant not found.</h1>');
   }
 
-  return res.redirect(buildRsvpPath(participant, event));
+  // The invite-preview page embeds this route in a same-origin iframe.
+  // Helmet's global frameguard (DENY) would block that framing in a real
+  // browser, so relax framing to SAMEORIGIN for this route only.
+  allowSameOriginFraming(res);
+  res.set({
+    'Cache-Control': 'private, no-store, max-age=0',
+    Pragma: 'no-cache',
+    'Referrer-Policy': 'no-referrer'
+  });
+
+  const { roster } = getRosterWithCounts(event.id);
+  const myResponse = roster.find(entry => entry.id === participant.id) || null;
+
+  return res.render('rsvp', {
+    participant,
+    event,
+    roster,
+    myResponse,
+    canEdit: !hasEventStarted(event),
+    eventStartLabel: getEventStartLabel(event),
+    participantPartyMembers: getParticipantPartyMembers(participant),
+    formatEventDate,
+    formatTime,
+    baseUrl: BASE_URL,
+    eventTitle: getEventTitle(event),
+    arrivalNotes: getArrivalNotes(event),
+    publicEventPath: isEventPublished(event) ? buildPublicEventPath(event) : null,
+    // Deliberately empty: preview HTML must not contain the live save URL.
+    rsvpPath: '',
+    previewMode: true
+  });
 });
 
 // ── GET /admin/event/:id/invite-preview ─────────────────────
@@ -2246,7 +2394,7 @@ router.get('/event/:id/invite-preview', requireAdmin, (req, res) => {
     event,
     inviteParticipants,
     previewParticipant,
-    previewPath: buildRsvpPath(previewParticipant, event),
+    previewPath: buildAdminPreviewPath(event.id, previewParticipant.id),
     inviteStatusPath: buildInviteStatusPath(event.id),
     reminderSchedulePath: buildReminderSchedulePath(event.id),
     editEventPath: buildEventEditPath(event.id),
@@ -2277,9 +2425,9 @@ router.get('/event/:id/invite-status', requireAdmin, async (req, res, next) => {
   }
 
   try {
-    const delivery = await getEventInviteDeliveryStatus(inviteParticipants, event, {
-      baseUrl: BASE_URL
-    });
+    // No site `baseUrl` here: the SMTP2GO API base is resolved from
+    // `apiBaseUrl` / `SMTP2GO_API_BASE_URL` inside invite-status.
+    const delivery = await getEventInviteDeliveryStatus(inviteParticipants, event);
 
     res.render('admin/invite-status', {
       event,
@@ -2312,7 +2460,8 @@ router.post('/event/:id/notify', requireAdmin, async (req, res) => {
     'SELECT * FROM participants WHERE active = 1'
   ).all();
 
-  let sent = 0;
+  let accepted = 0;
+  let unknown = 0;
   let failed = 0;
   for (const [index, participant] of participants.entries()) {
     if (index > 0) {
@@ -2321,17 +2470,30 @@ router.post('/event/:id/notify', requireAdmin, async (req, res) => {
 
     try {
       await sendRsvpInvite(participant, event);
-      sent++;
+      accepted++;
     } catch (err) {
       const statusCode = err && err.statusCode ? ` (status ${err.statusCode})` : '';
       console.error(`Failed to email ${participant.email}: ${err.message}${statusCode}`);
-      failed++;
+      if (isAmbiguousInviteSendError(err)) {
+        unknown++;
+      } else {
+        failed++;
+      }
     }
   }
 
-  req.session.flash = `Invites sent: ${sent} delivered${failed ? `, ${failed} failed` : ''}.`;
+  // `sent` is kept for backwards compatibility and mirrors `accepted`:
+  // provider acceptance is not confirmed delivery.
+  req.session.flash = buildBulkInviteReceipt({ accepted, unknown, failed });
 
-  writeAuditLog('send-invites', { eventId: event.id, eventTitle: event.title, sent, failed }, req);
+  writeAuditLog('send-invites', {
+    eventId: event.id,
+    eventTitle: event.title,
+    sent: accepted,
+    accepted,
+    unknown,
+    failed
+  }, req);
 
   res.redirect(buildDashboardRedirect(event.id));
 });
@@ -2350,9 +2512,7 @@ router.post('/event/:id/schedule-reminder', requireAdmin, async (req, res) => {
   }
 
   try {
-    const result = await scheduleEventReminder(event, participants, {
-      baseUrl: BASE_URL
-    });
+    const result = await scheduleEventReminder(event, participants);
     req.session.flash = `Reminder queued for ${result.recipients.length} invitee${result.recipients.length === 1 ? '' : 's'} on ${formatReminderTimestamp(result.schedule.scheduledAt)}.`;
   } catch (error) {
     console.error('Failed to schedule reminder.', error.message);
@@ -2377,12 +2537,36 @@ router.post('/event/:id/send-invite', requireAdmin, async (req, res) => {
 
   try {
     await sendRsvpInvite(participant, event);
-    req.session.flash = `Invite sent to ${participant.email} for ${participant.name}.`;
+    req.session.flash = `Invite accepted by provider for ${participant.email} (${participant.name}).`;
 
-    writeAuditLog('send-invite', { eventId: event.id, participantId: participant.id, email: participant.email }, req);
+    writeAuditLog('send-invite', {
+      eventId: event.id,
+      participantId: participant.id,
+      email: participant.email,
+      sent: true,
+      accepted: 1,
+      unknown: 0,
+      failed: 0,
+      inviteOutcome: 'accepted'
+    }, req);
   } catch (error) {
+    const outcomeUnknown = isAmbiguousInviteSendError(error);
     console.error('Failed to send invite.', error.message);
-    req.session.flash = `Unable to send invite to ${participant.email}.`;
+    req.session.flash = outcomeUnknown
+      ? `Invite outcome unknown for ${participant.email} (${participant.name}) — check Invite Delivery before resending.`
+      : `Invite failed for ${participant.email} (${participant.name}) — the provider did not accept it.`;
+
+    writeAuditLog('send-invite', {
+      eventId: event.id,
+      participantId: participant.id,
+      email: participant.email,
+      sent: false,
+      accepted: 0,
+      unknown: outcomeUnknown ? 1 : 0,
+      failed: outcomeUnknown ? 0 : 1,
+      inviteOutcome: outcomeUnknown ? 'unknown' : 'failed',
+      inviteError: error.message
+    }, req);
   }
 
   res.redirect(buildInviteStatusPath(event.id));
@@ -2416,12 +2600,36 @@ router.post('/event/:id/test-invite', requireAdmin, async (req, res) => {
       ...participant,
       email: testEmail
     }, event, { trackDelivery: false });
-    req.session.flash = `Test invite sent to ${testEmail} for ${participant.name}.`;
+    req.session.flash = `Test invite accepted by provider for ${testEmail} (${participant.name}).`;
 
-    writeAuditLog('send-test-invite', { eventId: event.id, participantId: participant.id, testEmail }, req);
+    writeAuditLog('send-test-invite', {
+      eventId: event.id,
+      participantId: participant.id,
+      testEmail,
+      sent: true,
+      accepted: 1,
+      unknown: 0,
+      failed: 0,
+      inviteOutcome: 'accepted'
+    }, req);
   } catch (error) {
+    const outcomeUnknown = isAmbiguousInviteSendError(error);
     console.error('Failed to send test invite.', error.message);
-    req.session.flash = `Unable to send test invite to ${testEmail}.`;
+    req.session.flash = outcomeUnknown
+      ? `Test invite outcome unknown for ${testEmail} (${participant.name}) — check Invite Delivery before resending.`
+      : `Test invite failed for ${testEmail} (${participant.name}) — the provider did not accept it.`;
+
+    writeAuditLog('send-test-invite', {
+      eventId: event.id,
+      participantId: participant.id,
+      testEmail,
+      sent: false,
+      accepted: 0,
+      unknown: outcomeUnknown ? 1 : 0,
+      failed: outcomeUnknown ? 0 : 1,
+      inviteOutcome: outcomeUnknown ? 'unknown' : 'failed',
+      inviteError: error.message
+    }, req);
   }
 
   res.redirect(redirectPath);

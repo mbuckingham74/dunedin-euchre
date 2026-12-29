@@ -241,8 +241,8 @@
   </div>
 </main>
 
-<div id="edit-modal" class="modal-overlay" style="display:none;" onclick="closeEditModal(event)">
-  <div class="modal-box" onclick="event.stopPropagation()">
+<div id="edit-modal" class="modal-overlay" style="display:none;" data-modal-backdrop="edit-modal">
+  <div class="modal-box">
     <h3 style="margin-bottom:1rem;">Edit Participant</h3>
     <form id="edit-form" method="POST" action="">
       <input type="hidden" name="_csrf" value="<%= _csrf %>">
@@ -275,14 +275,14 @@
       </div>
       <div style="margin-top:1.25rem;display:flex;gap:0.75rem;">
         <button type="submit" class="btn-primary">Save</button>
-        <button type="button" class="btn-secondary" onclick="closeEditModal()">Cancel</button>
+        <button type="button" class="btn-secondary" data-close-modal="edit-modal">Cancel</button>
       </div>
     </form>
   </div>
 </div>
 
-<div id="response-modal" class="modal-overlay" style="display:none;" onclick="closeResponseModal(event)">
-  <div class="modal-box response-modal-box" onclick="event.stopPropagation()">
+<div id="response-modal" class="modal-overlay" style="display:none;" data-modal-backdrop="response-modal">
+  <div class="modal-box response-modal-box">
     <h3 id="response-modal-title" style="margin-bottom:0.35rem;">Edit RSVP</h3>
     <p id="response-modal-event" class="response-editor-note"></p>
     <form id="response-form" method="POST" action="">
@@ -318,7 +318,7 @@
       </p>
       <div style="margin-top:1.25rem;display:flex;gap:0.75rem;flex-wrap:wrap;">
         <button type="submit" class="btn-primary">Save RSVP</button>
-        <button type="button" class="btn-secondary" onclick="closeResponseModal()">Cancel</button>
+        <button type="button" class="btn-secondary" data-close-modal="response-modal">Cancel</button>
       </div>
     </form>
   </div>

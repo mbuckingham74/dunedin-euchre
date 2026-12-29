@@ -110,7 +110,7 @@
                       <button
                         type="button"
                         class="btn-sm btn-secondary"
-                        onclick="openScheduledCreateModal('<%= entry.dateKey %>')"
+                        data-scheduled-create-open="<%= entry.dateKey %>"
                       >
                         Create event
                       </button>
@@ -126,9 +126,9 @@
                       role="dialog"
                       aria-modal="true"
                       aria-labelledby="create-modal-title-<%= entry.dateKey %>"
-                      onclick="closeScheduledCreateModal('<%= entry.dateKey %>', event)"
+                      data-scheduled-create-modal="<%= entry.dateKey %>"
                     >
-                      <div class="modal-box scheduled-create-modal-box" onclick="event.stopPropagation()">
+                      <div class="modal-box scheduled-create-modal-box">
                         <div class="scheduled-create-modal-header">
                           <div class="admin-card-header-text">
                             <h3 id="create-modal-title-<%= entry.dateKey %>" class="card-title">Create Event</h3>
@@ -183,7 +183,7 @@
                           <button
                             type="button"
                             class="btn-sm btn-secondary"
-                            onclick="closeScheduledCreateModal('<%= entry.dateKey %>')"
+                            data-scheduled-create-close="<%= entry.dateKey %>"
                           >
                             Cancel
                           </button>
@@ -261,77 +261,6 @@
   </div>
 </main>
 
-<script>
-function syncScheduledCreateBodyState() {
-  const anyOpen = Array.from(document.querySelectorAll('.scheduled-create-modal'))
-    .some(modal => modal.style.display !== 'none');
-
-  document.body.classList.toggle('modal-open', anyOpen);
-}
-
-function clearCreateDateParam() {
-  const url = new URL(window.location.href);
-  if (!url.searchParams.has('createDate')) return;
-
-  url.searchParams.delete('createDate');
-  const query = url.searchParams.toString();
-  const nextUrl = `${url.pathname}${query ? `?${query}` : ''}${url.hash}`;
-  window.history.replaceState({}, '', nextUrl);
-}
-
-function openScheduledCreateModal(dateKey) {
-  const modal = document.getElementById(`create-modal-${dateKey}`);
-  if (!modal) return;
-
-  document.querySelectorAll('.scheduled-create-modal').forEach(entry => {
-    entry.style.display = 'none';
-  });
-
-  modal.style.display = 'flex';
-  syncScheduledCreateBodyState();
-
-  const focusTarget = modal.querySelector('[data-scheduled-create-focus]');
-  if (focusTarget) {
-    focusTarget.focus();
-  }
-}
-
-function closeScheduledCreateModal(dateKey, event) {
-  const modal = document.getElementById(`create-modal-${dateKey}`);
-  if (!modal) return;
-
-  if (!event || event.target === modal) {
-    modal.style.display = 'none';
-    syncScheduledCreateBodyState();
-    clearCreateDateParam();
-  }
-}
-
-document.addEventListener('keydown', function(event) {
-  if (event.key !== 'Escape') return;
-
-  const openModal = Array.from(document.querySelectorAll('.scheduled-create-modal'))
-    .find(modal => modal.style.display !== 'none');
-
-  if (!openModal) return;
-
-  openModal.style.display = 'none';
-  syncScheduledCreateBodyState();
-  clearCreateDateParam();
-});
-
-syncScheduledCreateBodyState();
-
-const initiallyOpenModal = Array.from(document.querySelectorAll('.scheduled-create-modal'))
-  .find(modal => modal.style.display !== 'none');
-
-if (initiallyOpenModal) {
-  const focusTarget = initiallyOpenModal.querySelector('[data-scheduled-create-focus]');
-  if (focusTarget) {
-    focusTarget.focus();
-  }
-}
-</script>
 <script src="<%= assetPath('/js/admin.js') %>"></script>
 </body>
 </html>

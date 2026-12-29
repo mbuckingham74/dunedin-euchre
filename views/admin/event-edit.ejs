@@ -143,7 +143,7 @@
           method="POST"
           action="/admin/event/<%= event.id %>/delete"
           style="margin-top:1rem;"
-          onsubmit="return confirm('Delete this event and all of its RSVP responses? This cannot be undone.')"
+          data-confirm="Delete this event and all of its RSVP responses? This cannot be undone."
         >
           <input type="hidden" name="_csrf" value="<%= _csrf %>">
           <button type="submit" class="btn-secondary btn-danger">Delete Event</button>

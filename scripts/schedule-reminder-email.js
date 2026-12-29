@@ -10,8 +10,6 @@ const { applyManagedLocation } = require('../services/locations');
 const { getEventTitle } = require('../services/events');
 const { scheduleEventReminder } = require('../services/reminders');
 
-const BASE_URL = process.env.BASE_URL || 'https://dunedin-euchre.com';
-
 async function main(options) {
   const event = getEvent(options);
   const participants = listActiveParticipants();
@@ -20,9 +18,8 @@ async function main(options) {
     throw new Error('No active participants were found.');
   }
 
-  const delivery = await getEventInviteDeliveryStatus(participants, event, {
-    baseUrl: BASE_URL
-  });
+  // No site `baseUrl`: the SMTP2GO API base is resolved inside invite-status.
+  const delivery = await getEventInviteDeliveryStatus(participants, event);
   const recipients = getReminderRecipients(delivery.statuses, options);
 
   if (recipients.length === 0) {
@@ -41,8 +38,7 @@ async function main(options) {
     scheduledAt: options.scheduledAt,
     subject: options.subject,
     includeIssue: options.includeIssue,
-    delivery,
-    baseUrl: BASE_URL
+    delivery
   });
 
   console.log('');
@@ -165,7 +161,7 @@ function listActiveParticipants() {
 
 function getReminderRecipients(statuses, options) {
   return statuses
-    .filter(status => status && status.emailId)
+    .filter(status => status && status.emailId && status.group !== 'unknown')
     .filter(status => options.includeIssue || status.group !== 'issue')
     .map(status => status.participant);
 }
