@@ -1,0 +1,65 @@
+name: dunedin-euchre-dev
+
+services:
+  mail-sink:
+    image: node:22.24.0-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e
+    command: node /app/mail-sink.js
+    environment:
+      PORT: "8025"
+    volumes:
+      - ./dev/mail-sink.js:/app/mail-sink.js:ro
+    ports:
+      - "127.0.0.1:8025:8025"
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:8025/healthz').then((response) => process.exit(response.ok ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile.dev
+    ports:
+      - "127.0.0.1:3456:3456"
+    environment:
+      NODE_ENV: development
+      DEV_BYPASS_AUTH: ${DEV_BYPASS_AUTH:-true}
+      PORT: "3456"
+      BASE_URL: http://localhost:3456
+      ADMIN_EMAIL: ${DEV_ADMIN_EMAIL:-admin@dunedin-euchre.local}
+      SESSION_SECRET: ${DEV_SESSION_SECRET:-dev-only-insecure-session-secret-change-me}
+      SMTP2GO_API_KEY: ${DEV_SMTP2GO_API_KEY:-dev-local-smtp2go-key}
+      SMTP2GO_API_BASE_URL: http://mail-sink:8025/v3
+      FROM_EMAIL: admin@dunedin-euchre.local
+      ROSTER_FROM_EMAIL: Do_Not_Reply@dunedin-euchre.local
+      EVENT_REMINDER_TIMEZONE: America/New_York
+      EVENT_RSVP_SUMMARY_EMAIL: summary@dunedin-euchre.local
+      EVENT_RSVP_SUMMARY_TIMEZONE: America/New_York
+      EVENT_RSVP_SUMMARY_HOUR: "16"
+    depends_on:
+      mail-sink:
+        condition: service_healthy
+    volumes:
+      - ./server.js:/app/server.js:ro
+      - ./middleware:/app/middleware:ro
+      - ./routes:/app/routes:ro
+      - ./services:/app/services:ro
+      - ./db:/app/db:ro
+      - ./views:/app/views:ro
+      - ./public:/app/public:ro
+      - ./images:/app/images:ro
+      - ./scripts:/app/scripts:ro
+      - dev_data:/app/data
+      - dev_uploads:/app/uploads
+      - dev_logs:/app/logs
+
+volumes:
+  dev_data:
+  dev_uploads:
+  dev_logs:

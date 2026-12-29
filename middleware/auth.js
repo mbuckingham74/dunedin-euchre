@@ -2,8 +2,12 @@
 
 const MAX_EVENT_PAGE_ACCESS = 20;
 
+function isDevAuthBypassEnabled() {
+  return process.env.NODE_ENV === 'development' && process.env.DEV_BYPASS_AUTH === 'true';
+}
+
 function isAdminAuthenticated(req) {
-  return Boolean(req.session && req.session.adminAuthenticated);
+  return isDevAuthBypassEnabled() || Boolean(req.session && req.session.adminAuthenticated);
 }
 
 function requireAdmin(req, res, next) {
@@ -48,5 +52,6 @@ module.exports = {
   grantEventPageAccess,
   hasEventPageAccess,
   isAdminAuthenticated,
+  isDevAuthBypassEnabled,
   requireAdmin
 };

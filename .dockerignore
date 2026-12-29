@@ -1,6 +1,10 @@
 node_modules/
 .env
 .env.*
+.env.dev*
+docker-compose.dev.yml
+Dockerfile.dev
+dev/
 data/
 uploads/
 logs/

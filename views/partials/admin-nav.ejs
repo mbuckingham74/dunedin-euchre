@@ -3,9 +3,9 @@
   <div class="admin-nav-inner">
     <a href="/admin/dashboard" class="admin-nav-brand">Dunedin Euchre</a>
     <div class="admin-nav-links">
-      <a href="/admin/dashboard" class="nav-link<%= active === 'dashboard' ? ' nav-active' : '' %>">Next Game</a>
+      <a href="/admin/dashboard" class="nav-link<%= (active === 'dashboard' || active === 'participants') ? ' nav-active' : '' %>">Next Game</a>
       <a href="/admin/events" class="nav-link<%= active === 'events' ? ' nav-active' : '' %>">Schedule</a>
-      <a href="/admin/roster" class="nav-link<%= (active === 'roster' || active === 'participants') ? ' nav-active' : '' %>">Roster</a>
+      <a href="/admin/roster" class="nav-link<%= active === 'roster' ? ' nav-active' : '' %>">Roster</a>
       <div class="admin-nav-more">
         <button type="button" class="nav-link nav-more-toggle<%= moreActive ? ' nav-active' : '' %>" aria-expanded="false" aria-controls="admin-nav-more-menu" data-nav-menu-toggle>More</button>
         <div id="admin-nav-more-menu" class="admin-nav-menu" hidden data-nav-menu>

@@ -34,7 +34,7 @@
 
   <section class="card public-event-hero">
     <div class="public-event-lead">
-      <p class="public-section-kicker">Upcoming event</p>
+      <p class="public-section-kicker"><%= isPastEvent ? 'Past event' : 'Upcoming event' %></p>
       <h1 class="public-event-title"><%= eventTitle %></h1>
       <p class="public-event-date"><%= formatEventDate(event.event_date) %></p>
 
@@ -92,7 +92,7 @@
         <h2 class="public-attendance-heading">Who is and isn’t attending</h2>
       </div>
       <div class="public-attendance-summary">
-        <span class="public-summary-line">Attendance snapshot for this month’s event</span>
+        <span class="public-summary-line"><%= isPastEvent ? 'Final attendance snapshot for this event' : "Attendance snapshot for this month's event" %></span>
         <div class="roster-counts public-roster-counts">
           <span class="count-badge count-yes"><%= summary.yes %> Yes</span>
           <span class="count-badge count-maybe"><%= summary.maybe %> Maybe</span>

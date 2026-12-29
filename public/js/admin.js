@@ -185,6 +185,93 @@ document.querySelectorAll('[data-nav-menu-toggle]').forEach(toggle => {
   });
 });
 
+// Manage Roster row action menus: close any open menu that does not contain
+// the click target (covers outside clicks and opening a second row's menu).
+// Accepts either a click target element, an options object
+// ({ target, restoreFocus }), or (target, { restoreFocus }). With
+// restoreFocus (Escape), focus returns to the closed menu's <summary> when
+// focus was inside that menu. Safe for minimal fakes where
+// document.activeElement may be undefined or menu.contains may be missing.
+function closeOpenParticipantActionMenus(targetOrOptions, maybeOptions) {
+  let target = null;
+  let restoreFocus = false;
+
+  if (targetOrOptions && typeof targetOrOptions === 'object'
+    && ('restoreFocus' in targetOrOptions || 'target' in targetOrOptions)) {
+    target = targetOrOptions.target || null;
+    restoreFocus = Boolean(targetOrOptions.restoreFocus);
+  } else if (targetOrOptions) {
+    target = targetOrOptions;
+  }
+  if (maybeOptions && typeof maybeOptions === 'object') {
+    if ('target' in maybeOptions) target = maybeOptions.target || target;
+    if ('restoreFocus' in maybeOptions) restoreFocus = Boolean(maybeOptions.restoreFocus);
+  }
+
+  if (typeof document.querySelectorAll !== 'function') return;
+
+  const activeElement = typeof document !== 'undefined' ? document.activeElement : undefined;
+
+  document.querySelectorAll('.participant-actions-menu[open]').forEach(menu => {
+    if (!menu) return;
+    const containsTarget = Boolean(target && typeof menu.contains === 'function' && menu.contains(target));
+    const containsFocus = Boolean(restoreFocus && activeElement
+      && typeof menu.contains === 'function' && menu.contains(activeElement));
+
+    if (containsTarget) return;
+
+    if (typeof menu.removeAttribute === 'function') {
+      menu.removeAttribute('open');
+    } else {
+      menu.open = false;
+    }
+
+    if (containsFocus && typeof menu.querySelector === 'function') {
+      const summary = menu.querySelector('summary');
+      if (summary && typeof summary.focus === 'function') {
+        summary.focus();
+      }
+    }
+  });
+}
+
+// Opening one row's menu closes the others (native <details> does not), and
+// Edit member closes its owning menu so the popover is not left open behind
+// the edit modal.
+if (typeof document.querySelectorAll === 'function') {
+  document.querySelectorAll('.participant-actions-menu').forEach(menu => {
+    if (!menu || typeof menu.addEventListener !== 'function') return;
+    menu.addEventListener('toggle', () => {
+      const isOpen = menu.open === true
+        || (typeof menu.hasAttribute === 'function' && menu.hasAttribute('open'));
+      if (!isOpen) return;
+      document.querySelectorAll('.participant-actions-menu[open]').forEach(other => {
+        if (!other || other === menu) return;
+        if (typeof other.removeAttribute === 'function') {
+          other.removeAttribute('open');
+        } else {
+          other.open = false;
+        }
+      });
+    });
+  });
+
+  document.querySelectorAll('.edit-participant-btn').forEach(button => {
+    if (!button || typeof button.addEventListener !== 'function') return;
+    button.addEventListener('click', () => {
+      const menu = typeof button.closest === 'function'
+        ? button.closest('.participant-actions-menu')
+        : null;
+      if (!menu) return;
+      if (typeof menu.removeAttribute === 'function') {
+        menu.removeAttribute('open');
+      } else {
+        menu.open = false;
+      }
+    });
+  });
+}
+
 if (typeof document.addEventListener === 'function') {
   document.addEventListener('click', event => {
     const target = event && event.target;
@@ -210,6 +297,8 @@ if (typeof document.addEventListener === 'function') {
         setNavMenuOpen(toggle, menu, false);
       }
     });
+
+    closeOpenParticipantActionMenus(target);
   });
 }
 
@@ -355,6 +444,8 @@ if (typeof document.addEventListener === 'function') {
         toggle.focus();
       }
     });
+
+    closeOpenParticipantActionMenus({ restoreFocus: true });
   });
 }
 
