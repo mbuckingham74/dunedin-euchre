@@ -20,6 +20,7 @@ const {
   sendMagicLink,
   sendRsvpInvite,
   formatEventDate,
+  formatShortEventDate,
   formatTime
 } = require('../services/email');
 const { getEventInviteDeliveryStatus } = require('../services/invite-status');
@@ -1572,6 +1573,7 @@ router.get('/dashboard', requireAdmin, (req, res) => {
     allEvents: dashboardEventOptions,
     selectedEventId: event ? event.id : null,
     formatEventDate,
+    formatShortEventDate,
     formatTime,
     getEventTitle,
     getArrivalNotes,

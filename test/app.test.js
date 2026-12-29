@@ -1253,7 +1253,7 @@ test('admin nav renders three primary tabs plus a More menu and marks More activ
   assert.match(body, /<a href="\/admin\/dashboard" class="admin-nav-brand">Dunedin Euchre<\/a>/);
   assert.match(body, /href="\/admin\/dashboard" class="nav-link nav-active">Next Game<\/a>/);
   assert.match(body, /href="\/admin\/events" class="nav-link">Schedule<\/a>/);
-  assert.match(body, /href="\/admin\/roster" class="nav-link">Players<\/a>/);
+  assert.match(body, /href="\/admin\/roster" class="nav-link">Roster<\/a>/);
   assert.match(body, /<button type="button" class="nav-link nav-more-toggle" aria-expanded="false" aria-controls="admin-nav-more-menu" data-nav-menu-toggle>More<\/button>/);
   assert.match(body, /<div id="admin-nav-more-menu" class="admin-nav-menu" hidden data-nav-menu>/);
   assert.match(body, /href="\/admin\/locations" class="admin-nav-menu-link">Locations<\/a>/);
@@ -1271,13 +1271,13 @@ test('admin nav renders three primary tabs plus a More menu and marks More activ
   assert.equal(locationsResponse.status, 200);
   assert.match(locationsBody, /class="nav-link nav-more-toggle nav-active"/);
   assert.match(locationsBody, /href="\/admin\/locations" class="admin-nav-menu-link nav-menu-active">Locations<\/a>/);
-  assert.match(locationsBody, /href="\/admin\/roster" class="nav-link">Players<\/a>/);
+  assert.match(locationsBody, /href="\/admin\/roster" class="nav-link">Roster<\/a>/);
 
   const participantsResponse = await request(`${baseUrl}/admin/participants`, {
     headers: { cookie }
   });
   const participantsBody = await participantsResponse.text();
-  assert.match(participantsBody, /href="\/admin\/roster" class="nav-link nav-active">Players<\/a>/);
+  assert.match(participantsBody, /href="\/admin\/roster" class="nav-link nav-active">Roster<\/a>/);
 });
 
 test('Participants page for a later event shows that event and distinguishes scope (UX-04)', async () => {
@@ -1820,15 +1820,19 @@ test('dashboard RSVP snapshot separates people counts from household address rep
     /1 coming, 1 declined, 0 maybe, 3 no reply — 5 people on today's active list \(4 addresses\)\. 2 people accounted for \(1 of 4 addresses replied\)\./
   );
   assert.match(body, /2 people accounted for \(1 of 4 addresses replied\)/);
+  // formatPeopleSummary already includes the address-reply sentence; it must appear only once.
+  assert.equal(body.split('people accounted for').length - 1, 1);
   assert.doesNotMatch(body, /\b2 responded\b/);
   assert.doesNotMatch(body, /invited players/);
-  assert.match(body, /People counts reflect today's active list, not who has been invited for this event yet\./);
+  assert.match(body, /class="dashboard-summary-line"/);
 
   // The old dashboard roster preview card is gone; the summary above carries
   // the same active-list units in plain words.
   assert.doesNotMatch(body, /Open Full Roster/);
   assert.match(body, /Who's coming/);
-  assert.match(body, /One household address replying can account for more than one person\./);
+  // The split household has replied, so Recent replies is rendered.
+  assert.match(body, /Recent replies/);
+  assert.match(body, /Alice and Bob/);
 });
 
 test('invite preview shows addresses and people in the send button and confirm text (UX-10 fixture)', async () => {
@@ -2037,25 +2041,34 @@ test('dashboard renders the plain-English 1-2-3 checklist for the selected game'
   assert.equal(response.status, 200);
   assert.match(body, /Saturday, January 23, 2027/);
   assert.match(body, /Dunedin Euchre Night/);
-  assert.match(body, /<label class="form-label" for="dashboard-event-select">Change game<\/label>/);
-  assert.match(body, /<select id="dashboard-event-select" name="eventId" class="form-input">/);
-  assert.match(body, /href="\/admin\/event\/\d+\/edit" class="btn-secondary">Edit game<\/a>/);
+  assert.match(body, /<label for="dashboard-event-select" class="sr-only">Switch month<\/label>/);
+  assert.match(body, /<select id="dashboard-event-select" name="eventId" class="form-input dashboard-switch-select" data-auto-submit>/);
+  assert.match(body, /<noscript><button type="submit" class="btn-secondary btn-sm">Load<\/button><\/noscript>/);
+  assert.match(body, /Sat, Jan 23, 2027 · Dunedin Euchre Night/);
+  assert.doesNotMatch(body, /class="btn-secondary dashboard-selector-btn">Load<\/a>/);
+  assert.doesNotMatch(body, /dashboard-selector-btn/);
+  assert.match(body, /href="\/admin\/event\/\d+\/edit" class="btn-secondary dashboard-edit-btn">Edit game<\/a>/);
+  assert.match(body, /class="card admin-card dashboard-single-card"/);
+  assert.doesNotMatch(body, /dashboard-hero-card|dashboard-checklist-card|dashboard-rsvp-card/);
+  assert.doesNotMatch(body, /dashboard-kicker|Selected game/);
+  assert.match(body, /class="dashboard-meta-line"/);
+  assert.match(body, /6 PM – 9 PM · Dunedin Community Center/);
 
   assert.match(body, /Your 3 steps for this game/);
   assert.match(body, /dashboard-step-badge">1</);
   assert.match(body, /<h1 class="dashboard-hero-date">Saturday, January 23, 2027<\/h1>/);
   assert.match(body, /Publish the game page/);
-  assert.match(body, /Still a draft\. Publishing lets invited guests see the details page \(it does not email anyone\)\./);
+  assert.match(body, /Still a draft\. Does not email anyone\./);
   assert.match(body, new RegExp(`<form method="POST" action="/admin/event/${event.id}/publish">`));
   assert.match(body, />Publish game page</);
 
   assert.match(body, /dashboard-step-badge">2</);
   assert.match(body, /Send invitations/);
-  assert.match(body, /Not sent yet\. 1 household \(1 person\) will receive an invite when you send\./);
+  assert.match(body, /1 household · 1 person/);
   assert.match(body, new RegExp(`href="/admin/event/${event.id}/invite-preview" class="btn-primary dashboard-step-btn">Preview &amp; send invites</a>`));
 
   assert.match(body, /dashboard-step-badge">3</);
-  assert.match(body, /Schedule the day-before reminder/);
+  assert.match(body, /Day-before reminder/);
   assert.match(body, /Available after you send invitations\./);
   assert.doesNotMatch(body, />Queue reminder</);
 
@@ -2066,8 +2079,11 @@ test('dashboard renders the plain-English 1-2-3 checklist for the selected game'
   assert.match(body, /<span class="count-lbl">No reply yet<\/span>/);
   assert.match(body, new RegExp(`href="/admin/participants\\?eventId=${event.id}"[^>]*>Record a reply / player list</a>`));
   assert.match(body, new RegExp(`href="/admin/participants\\?eventId=${event.id}#add-member"[^>]*>Add a player</a>`));
-  assert.match(body, /Recent replies/);
-  assert.match(body, /No replies yet\./);
+  // With no replies yet the Recent replies section is not rendered at all.
+  assert.doesNotMatch(body, /Recent replies/);
+  assert.doesNotMatch(body, /No replies yet\./);
+  assert.match(body, /href="\/admin\/events" class="btn-secondary">Full schedule<\/a>/);
+  assert.match(body, /href="\/admin\/roster" class="btn-secondary">Manage roster<\/a>/);
 
   assert.doesNotMatch(body, /Quick Actions/);
   assert.doesNotMatch(body, /Upcoming Schedule/);
@@ -2179,7 +2195,7 @@ test('POST /admin/event/:id/schedule-reminder with return_to=dashboard redirects
   assert.match(dashboardBody, new RegExp(`href="/admin/event/${event.id}/invite-preview#reminder"[^>]*>View details</a>`));
   assert.doesNotMatch(dashboardBody, />Queue reminder</);
 
-  const pendingStep3Start = dashboardBody.indexOf('Schedule the day-before reminder');
+  const pendingStep3Start = dashboardBody.indexOf('Day-before reminder');
   const pendingStep3 = dashboardBody.slice(
     dashboardBody.lastIndexOf('<li class="dashboard-step">', pendingStep3Start),
     dashboardBody.indexOf('</li>', pendingStep3Start)
@@ -2223,7 +2239,7 @@ test('dashboard Step 2 uses truthful recorded wording and reveals Queue reminder
   assert.match(body, new RegExp(`<form method="POST" action="/admin/event/${event.id}/schedule-reminder">`));
   assert.match(body, /<input type="hidden" name="return_to" value="dashboard">/);
   assert.match(body, />Queue reminder</);
-  assert.match(body, /Sends on .+ to households with a sent invite\./);
+  assert.match(body, /Sends .+ to households with a sent invite\./);
 });
 
 test('dashboard Step 3 shows ! and Review reminder (not done) for a failed-only reminder', async () => {
@@ -2248,7 +2264,7 @@ test('dashboard Step 3 shows ! and Review reminder (not done) for a failed-only 
   const body = await response.text();
 
   assert.equal(response.status, 200);
-  const step3Start = body.indexOf('Schedule the day-before reminder');
+  const step3Start = body.indexOf('Day-before reminder');
   const step3 = body.slice(
     body.lastIndexOf('<li class="dashboard-step">', step3Start),
     body.indexOf('</li>', step3Start)
@@ -2289,7 +2305,7 @@ test('dashboard Step 3 shows ! and Review reminder (not done) for a mixed sent +
   const body = await response.text();
 
   assert.equal(response.status, 200);
-  const step3Start = body.indexOf('Schedule the day-before reminder');
+  const step3Start = body.indexOf('Day-before reminder');
   const step3 = body.slice(
     body.lastIndexOf('<li class="dashboard-step">', step3Start),
     body.indexOf('</li>', step3Start)
@@ -2335,7 +2351,7 @@ test('dashboard Step 3 does not show a checkmark for a canceled-only reminder', 
   const body = await response.text();
 
   assert.equal(response.status, 200);
-  const step3Start = body.indexOf('Schedule the day-before reminder');
+  const step3Start = body.indexOf('Day-before reminder');
   const step3 = body.slice(
     body.lastIndexOf('<li class="dashboard-step">', step3Start),
     body.indexOf('</li>', step3Start)
@@ -2369,7 +2385,7 @@ test('dashboard Step 3 shows a checkmark for a sent reminder', async () => {
   const body = await response.text();
 
   assert.equal(response.status, 200);
-  const step3Start = body.indexOf('Schedule the day-before reminder');
+  const step3Start = body.indexOf('Day-before reminder');
   const step3 = body.slice(
     body.lastIndexOf('<li class="dashboard-step">', step3Start),
     body.indexOf('</li>', step3Start)
@@ -2409,7 +2425,7 @@ test('dashboard Step 3 hides Queue reminder when the reminder window has passed'
   const body = await response.text();
 
   assert.equal(response.status, 200);
-  const step3Start = body.indexOf('Schedule the day-before reminder');
+  const step3Start = body.indexOf('Day-before reminder');
   const step3 = body.slice(
     body.lastIndexOf('<li class="dashboard-step">', step3Start),
     body.indexOf('</li>', step3Start)
@@ -3274,7 +3290,7 @@ test('dashboard shows a calm empty state and simple nav when no event is selecte
   // The simple top navigation still reaches every admin area.
   assert.match(body, /href="\/admin\/dashboard" class="[^"]*">Next Game<\/a>/);
   assert.match(body, /href="\/admin\/events" class="[^"]*">Schedule<\/a>/);
-  assert.match(body, /href="\/admin\/roster" class="[^"]*">Players<\/a>/);
+  assert.match(body, /href="\/admin\/roster" class="[^"]*">Roster<\/a>/);
   assert.match(body, /data-nav-menu-toggle>More<\/button>/);
   assert.match(body, /href="\/admin\/locations"/);
   assert.match(body, /href="\/admin\/notifications"/);
@@ -4782,7 +4798,7 @@ test('dashboard shows a clickable edit action for a selected draft event', async
   assert.match(body, />Edit game<\/a>/);
   assert.match(body, new RegExp(`href="/admin/event/${event.id}/edit"[^>]*>Edit game</a>`));
   assert.match(body, />Publish game page</);
-  assert.match(body, /No players on your list yet\./);
+  assert.match(body, /No players yet\./);
   assert.match(body, new RegExp(`href="/admin/participants\\?eventId=${event.id}#add-member"[^>]*>Add players</a>`));
   assert.doesNotMatch(body, /Upcoming Schedule/);
 });

@@ -154,6 +154,14 @@ document.querySelectorAll('button[data-confirm], input[data-confirm]').forEach(c
   });
 });
 
+// Auto-submitting selects (e.g. the dashboard month switcher). The form
+// carries a <noscript> Load button for JS-disabled browsers.
+document.querySelectorAll('select[data-auto-submit]').forEach(select => {
+  select.addEventListener('change', () => {
+    if (select.form) select.form.requestSubmit ? select.form.requestSubmit() : select.form.submit();
+  });
+});
+
 // Admin "More" dropdown menu in the top navigation.
 function getNavMenuForToggle(toggle) {
   if (!toggle || typeof toggle.getAttribute !== 'function') return null;

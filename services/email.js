@@ -691,6 +691,21 @@ function formatEventDate(dateStr) {
   return d.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
 }
 
+function formatShortEventDate(dateStr) {
+  const d = new Date(dateStr + 'T12:00:00');
+  if (Number.isNaN(d.getTime())) return dateStr || '';
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(dateStr));
+  if (match) {
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+    if (d.getFullYear() !== year || d.getMonth() !== month - 1 || d.getDate() !== day) {
+      return dateStr;
+    }
+  }
+  return d.toLocaleDateString('en-US', { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric' });
+}
+
 function formatTime(t) {
   if (!t) return '';
   const [h, m] = t.split(':').map(Number);
@@ -714,6 +729,7 @@ module.exports = {
   ROSTER_EMAIL_NOTICE,
   REMINDER_DEADLINE_NOTICE,
   formatEventDate,
+  formatShortEventDate,
   formatTime,
   __test__: {
     buildSmtp2goPayload,

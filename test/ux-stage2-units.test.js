@@ -138,7 +138,8 @@ test('people summary sentence names people, active list, addresses, and replied 
 test('touched templates use the unit helpers instead of conflated counts', () => {
   const dashboard = readView('views/admin/dashboard.ejs');
   assert.ok(dashboard.includes('formatPeopleSummary(counts)'));
-  assert.ok(dashboard.includes('formatAddressReplySummary(counts)'));
+  // formatPeopleSummary already includes the address-reply sentence; the template must not duplicate it.
+  assert.doesNotMatch(dashboard, /formatAddressReplySummary\(counts\)/);
   assert.ok(dashboard.includes('<span class="count-lbl">Coming</span>'));
   assert.ok(dashboard.includes('<span class="count-lbl">Maybe</span>'));
   assert.ok(dashboard.includes('<span class="count-lbl">Can\'t come</span>'));
