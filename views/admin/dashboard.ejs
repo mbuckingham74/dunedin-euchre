@@ -57,6 +57,9 @@
                     <noscript><button type="submit" class="btn-secondary btn-sm">Load</button></noscript>
                   </form>
                 <% } %>
+                <% if (isEventPublished(event)) { %>
+                  <a href="<%= publicPath %>" target="_blank" rel="noopener noreferrer" class="btn-secondary dashboard-edit-btn">View game page</a>
+                <% } %>
                 <a href="<%= buildEventEditPath(event.id) %>" class="btn-secondary dashboard-edit-btn">Edit game</a>
               </div>
             </div>
@@ -98,34 +101,14 @@
           </div>
 
           <div class="dashboard-card-section">
-            <h2 class="sr-only">Your 3 steps for this game</h2>
+            <h2 class="sr-only">Your 2 steps for this game</h2>
             <ol class="dashboard-steps-row">
               <li class="dashboard-step">
                 <div class="dashboard-step-head">
-                  <% if (isEventPublished(event)) { %>
-                    <span class="dashboard-step-badge dashboard-step-badge-complete" aria-label="Done">✓</span>
-                  <% } else { %>
-                    <span class="dashboard-step-badge">1</span>
-                  <% } %>
-                  <h3 class="dashboard-step-title">Publish the game page</h3>
-                </div>
-                <div class="dashboard-step-body">
-                  <% if (isEventPublished(event)) { %>
-                    <p class="dashboard-step-text">Published — invited guests can open the game details page.</p>
-                    <a href="<%= publicPath %>" target="_blank" rel="noopener noreferrer" class="btn-secondary dashboard-step-btn">View page</a>
-                  <% } else { %>
-                    <p class="dashboard-step-text">Still a draft. Does not email anyone.</p>
-                    <form method="POST" action="/admin/event/<%= event.id %>/publish"><input type="hidden" name="_csrf" value="<%= _csrf %>"><button type="submit" class="btn-primary dashboard-step-btn">Publish game page</button></form>
-                  <% } %>
-                </div>
-              </li>
-
-              <li class="dashboard-step">
-                <div class="dashboard-step-head">
                   <% if (inviteParticipants.length === 0) { %>
-                    <span class="dashboard-step-badge">2</span>
+                    <span class="dashboard-step-badge">1</span>
                   <% } else if (!hasInvitesSent) { %>
-                    <span class="dashboard-step-badge">2</span>
+                    <span class="dashboard-step-badge">1</span>
                   <% } else { %>
                     <span class="dashboard-step-badge dashboard-step-badge-complete" aria-label="Done">✓</span>
                   <% } %>
@@ -136,7 +119,7 @@
                     <p class="dashboard-step-text">No players yet.</p>
                     <a href="/admin/roster#add-member" class="btn-secondary dashboard-step-btn">Add players</a>
                   <% } else if (!hasInvitesSent) { %>
-                    <p class="dashboard-step-text"><%= activeAudience.addressCount %> household<%= activeAudience.addressCount === 1 ? '' : 's' %> · <%= formatPeopleLabel(activeAudience.peopleCount) %></p>
+                    <p class="dashboard-step-text"><%= activeAudience.addressCount %> household<%= activeAudience.addressCount === 1 ? '' : 's' %> · <%= formatPeopleLabel(activeAudience.peopleCount) %><% if (!isEventPublished(event)) { %>. Sending automatically makes the game page live.<% } %></p>
                     <a href="/admin/event/<%= event.id %>/invite-preview" class="btn-primary dashboard-step-btn">Preview &amp; send invites</a>
                   <% } else { %>
                     <p class="dashboard-step-text">Invitations recorded for <%= invitedAddressCount %> household<%= invitedAddressCount === 1 ? '' : 's' %>.</p>
@@ -155,7 +138,7 @@
                   <% } else if (hasActiveReminder) { %>
                     <span class="dashboard-step-badge dashboard-step-badge-complete" aria-label="Done">✓</span>
                   <% } else { %>
-                    <span class="dashboard-step-badge">3</span>
+                    <span class="dashboard-step-badge">2</span>
                   <% } %>
                   <h3 class="dashboard-step-title">Day-before reminder</h3>
                 </div>

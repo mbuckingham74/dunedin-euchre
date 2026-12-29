@@ -1381,6 +1381,13 @@ function isTestEvent(event) {
   return Boolean(event && String(event.title || '').trim().startsWith(TEST_EVENT_PREFIX));
 }
 
+function autoPublishEventIfDraft(event) {
+  if (!event || isTestEvent(event) || Number(event.is_published)) return false;
+  db.prepare('UPDATE events SET is_published = 1 WHERE id = ?').run(event.id);
+  event.is_published = 1;
+  return true;
+}
+
 function buildTestEventTitle(event) {
   const sourceTitle = event
     ? getEventTitle(event).replace(/^\[TEST\]\s*/i, '').trim()
@@ -1911,6 +1918,11 @@ router.post('/event/:id/send-selected-invites', requireAdmin, async (req, res) =
     }
   }
 
+  let autoPublished = false;
+  if (sentParticipants.length > 0 || unknownParticipants.length > 0) {
+    autoPublished = autoPublishEventIfDraft(event);
+  }
+
   writeAuditLog('quick-send-invites', {
     eventId: event.id,
     participantIds: participants.map(participant => participant.id),
@@ -1921,7 +1933,9 @@ router.post('/event/:id/send-selected-invites', requireAdmin, async (req, res) =
     sent: sentParticipants.length,
     accepted: sentParticipants.length,
     unknown: unknownParticipants.length,
-    failed: failedParticipants.length
+    failed: failedParticipants.length,
+    autoPublished,
+    published: autoPublished
   }, req);
 
   const messageParts = [];
@@ -1942,7 +1956,8 @@ router.post('/event/:id/send-selected-invites', requireAdmin, async (req, res) =
       : `Invites failed for ${targetNames} (the provider did not accept them).`);
   }
 
-  const receiptMessage = messageParts.join(' ');
+  const receiptMessage = messageParts.join(' ')
+    + (autoPublished ? ' The game page is now live for invited guests.' : '');
   if (unknownParticipants.length === 0 && failedParticipants.length === 0) {
     req.session.flash = receiptMessage;
   } else {
@@ -2876,6 +2891,8 @@ router.get('/event/:id/invite-preview', requireAdmin, (req, res) => {
     defaultReminderSchedule: getDefaultReminderSchedule(event),
     getEventTitle,
     getReminderStatusLabel,
+    isEventPublished,
+    isTestEvent,
     formatEventDate,
     formatReminderTimestamp,
     formatTime,
@@ -2973,9 +2990,15 @@ router.post('/event/:id/notify', requireAdmin, async (req, res) => {
     }
   }
 
+  let autoPublished = false;
+  if (accepted > 0 || unknown > 0) {
+    autoPublished = autoPublishEventIfDraft(event);
+  }
+
   // `sent` is kept for backwards compatibility and mirrors `accepted`:
   // provider acceptance is not confirmed delivery.
-  req.session.flash = buildBulkInviteReceipt({ accepted, unknown, failed });
+  req.session.flash = buildBulkInviteReceipt({ accepted, unknown, failed })
+    + (autoPublished ? ' The game page is now live for invited guests.' : '');
 
   writeAuditLog('send-invites', {
     eventId: event.id,
@@ -2983,7 +3006,9 @@ router.post('/event/:id/notify', requireAdmin, async (req, res) => {
     sent: accepted,
     accepted,
     unknown,
-    failed
+    failed,
+    autoPublished,
+    published: autoPublished
   }, req);
 
   res.redirect(buildDashboardRedirect(event.id));
@@ -3034,7 +3059,9 @@ router.post('/event/:id/send-invite', requireAdmin, async (req, res) => {
 
   try {
     await sendRsvpInvite(participant, event);
-    req.session.flash = `Invite accepted by provider for ${participant.email} (${participant.name}).`;
+    const autoPublished = autoPublishEventIfDraft(event);
+    req.session.flash = `Invite accepted by provider for ${participant.email} (${participant.name}).`
+      + (autoPublished ? ' The game page is now live for invited guests.' : '');
 
     writeAuditLog('send-invite', {
       eventId: event.id,
@@ -3044,14 +3071,18 @@ router.post('/event/:id/send-invite', requireAdmin, async (req, res) => {
       accepted: 1,
       unknown: 0,
       failed: 0,
-      inviteOutcome: 'accepted'
+      inviteOutcome: 'accepted',
+      autoPublished,
+      published: autoPublished
     }, req);
   } catch (error) {
     const outcomeUnknown = isAmbiguousInviteSendError(error);
+    const autoPublished = outcomeUnknown ? autoPublishEventIfDraft(event) : false;
     console.error('Failed to send invite.', error.message);
-    req.session.flash = outcomeUnknown
+    req.session.flash = (outcomeUnknown
       ? `Invite outcome unknown for ${participant.email} (${participant.name}) — check Invite Delivery before resending.`
-      : `Invite failed for ${participant.email} (${participant.name}) — the provider did not accept it.`;
+      : `Invite failed for ${participant.email} (${participant.name}) — the provider did not accept it.`)
+      + (autoPublished ? ' The game page is now live for invited guests.' : '');
 
     writeAuditLog('send-invite', {
       eventId: event.id,
@@ -3062,7 +3093,9 @@ router.post('/event/:id/send-invite', requireAdmin, async (req, res) => {
       unknown: outcomeUnknown ? 1 : 0,
       failed: outcomeUnknown ? 0 : 1,
       inviteOutcome: outcomeUnknown ? 'unknown' : 'failed',
-      inviteError: error.message
+      inviteError: error.message,
+      autoPublished,
+      published: autoPublished
     }, req);
   }
 
