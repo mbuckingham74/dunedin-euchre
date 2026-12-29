@@ -33,6 +33,30 @@ function getFourthSaturdayDateKey(year, monthIndex) {
   return formatDateKey(getFourthSaturdayDate(year, monthIndex));
 }
 
+function getFourthSaturdaysForYear(year, options = {}) {
+  if (!Number.isInteger(year)) {
+    return [];
+  }
+
+  const slots = [];
+  for (let monthIndex = 0; monthIndex < 12; monthIndex += 1) {
+    const dateKey = getFourthSaturdayDateKey(year, monthIndex);
+    slots.push({
+      monthIndex,
+      dateKey,
+      formattedDate: formatEventDate(dateKey)
+    });
+  }
+
+  const resolvedOptions = options || {};
+  if (resolvedOptions.includePast === false) {
+    const referenceKey = formatDateKey(normalizeReferenceDate(resolvedOptions.referenceDate));
+    return slots.filter(slot => slot.dateKey >= referenceKey);
+  }
+
+  return slots;
+}
+
 function normalizeReferenceDate(referenceDate) {
   if (referenceDate instanceof Date && !Number.isNaN(referenceDate.getTime())) {
     return new Date(referenceDate.getFullYear(), referenceDate.getMonth(), referenceDate.getDate(), 12);
@@ -299,6 +323,7 @@ function parsePublicSlugInput(value) {
 module.exports = {
   buildMonthlyEventHistory,
   getFourthSaturdayDateKey,
+  getFourthSaturdaysForYear,
   getArrivalNotes,
   getEventStartLabel,
   getEventTitle,

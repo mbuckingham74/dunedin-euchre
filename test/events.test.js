@@ -7,6 +7,7 @@ const test = require('node:test');
 const {
   buildMonthlyEventHistory,
   getFourthSaturdayDateKey,
+  getFourthSaturdaysForYear,
   hasEventStarted
 } = require('../services/events');
 
@@ -14,6 +15,50 @@ test('getFourthSaturdayDateKey returns the fourth Saturday for a month', () => {
   assert.equal(getFourthSaturdayDateKey(2026, 2), '2026-03-28');
   assert.equal(getFourthSaturdayDateKey(2026, 3), '2026-04-25');
   assert.equal(getFourthSaturdayDateKey(2027, 1), '2027-02-27');
+});
+
+test('getFourthSaturdaysForYear returns all 12 fourth Saturdays for 2027', () => {
+  const slots = getFourthSaturdaysForYear(2027);
+
+  assert.equal(slots.length, 12);
+  assert.deepEqual(
+    slots.map(slot => slot.dateKey),
+    [
+      '2027-01-23',
+      '2027-02-27',
+      '2027-03-27',
+      '2027-04-24',
+      '2027-05-22',
+      '2027-06-26',
+      '2027-07-24',
+      '2027-08-28',
+      '2027-09-25',
+      '2027-10-23',
+      '2027-11-27',
+      '2027-12-25'
+    ]
+  );
+  assert.deepEqual(slots.map(slot => slot.monthIndex), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+  assert.equal(slots[0].formattedDate, 'Saturday, January 23, 2027');
+});
+
+test('getFourthSaturdaysForYear can exclude past dates', () => {
+  assert.deepEqual(
+    getFourthSaturdaysForYear(2026, { includePast: false, referenceDate: '2026-12-29' }),
+    []
+  );
+
+  const remaining = getFourthSaturdaysForYear(2027, { includePast: false, referenceDate: '2027-06-27' });
+  assert.deepEqual(
+    remaining.map(slot => slot.dateKey),
+    ['2027-07-24', '2027-08-28', '2027-09-25', '2027-10-23', '2027-11-27', '2027-12-25']
+  );
+});
+
+test('getFourthSaturdaysForYear returns no slots for an invalid year', () => {
+  assert.deepEqual(getFourthSaturdaysForYear('2027'), []);
+  assert.deepEqual(getFourthSaturdaysForYear(2027.5), []);
+  assert.deepEqual(getFourthSaturdaysForYear(null), []);
 });
 
 test('buildMonthlyEventHistory keeps tonight in upcoming and generates 12 scheduled months', () => {

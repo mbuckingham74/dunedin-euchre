@@ -56,6 +56,8 @@ const {
   getArrivalNotes,
   getEventStartLabel,
   getEventTitle,
+  getFourthSaturdayDateKey,
+  getFourthSaturdaysForYear,
   hasEventStarted,
   isEventPublished,
   isPublicRosterVisible,
@@ -641,6 +643,90 @@ function buildEventFormDisplayEvent(existingEvent, draftValues) {
     is_published: draftValues.is_published,
     show_public_roster: draftValues.show_public_roster
   };
+}
+
+function getBulkScheduleTargetYear(todayKey) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(todayKey || '');
+  if (!match) {
+    return Number(getDateKeyInTimeZone().slice(0, 4));
+  }
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  if (!Number.isInteger(year) || !Number.isInteger(month) || month < 1 || month > 12) {
+    return Number(getDateKeyInTimeZone().slice(0, 4));
+  }
+
+  const currentMonthFourthSaturday = getFourthSaturdayDateKey(year, month - 1);
+  if (month === 12 && currentMonthFourthSaturday < todayKey) {
+    return year + 1;
+  }
+
+  return year;
+}
+
+function resolveBulkScheduleYear(requestedYear, todayKey) {
+  const currentYear = Number(String(todayKey || '').slice(0, 4)) || Number(getDateKeyInTimeZone().slice(0, 4));
+  const minBulkYear = currentYear;
+  const maxBulkYear = currentYear + 5;
+  const defaultBulkYear = getBulkScheduleTargetYear(todayKey);
+  const candidate = typeof requestedYear === 'string' && requestedYear.trim() !== ''
+    ? Number(requestedYear.trim())
+    : requestedYear;
+
+  const bulkScheduleYear = Number.isInteger(candidate) && candidate >= minBulkYear && candidate <= maxBulkYear
+    ? candidate
+    : defaultBulkYear;
+
+  return {
+    bulkScheduleYear,
+    defaultBulkYear,
+    minBulkYear,
+    maxBulkYear,
+    currentYear
+  };
+}
+
+function normalizeBulkScheduleDates(value) {
+  const values = Array.isArray(value)
+    ? value
+    : (value === undefined || value === null ? [] : [value]);
+
+  const dates = values
+    .map(entry => {
+      const trimmed = String(entry || '').trim();
+      if (!isValidEventDateValue(trimmed)) return null;
+      const parts = trimmed.split('-').map(Number);
+      const padded = `${parts[0]}-${String(parts[1]).padStart(2, '0')}-${String(parts[2]).padStart(2, '0')}`;
+      return isValidEventDateValue(padded) ? padded : null;
+    })
+    .filter(Boolean);
+
+  return [...new Set(dates)].sort();
+}
+
+function buildBulkScheduleFormDraftValues(body) {
+  return {
+    title: getRawEventFormString(body, 'title'),
+    location_id: getRawEventFormString(body, 'location_id'),
+    start_time: getRawEventFormString(body, 'start_time'),
+    end_time: getRawEventFormString(body, 'end_time'),
+    arrival_notes: getRawEventFormString(body, 'arrival_notes'),
+    year: getRawEventFormString(body, 'year'),
+    event_dates: normalizeBulkScheduleDates(body ? body.event_dates : undefined)
+  };
+}
+
+function failBulkScheduleForm(req, res, options) {
+  const draft = {
+    kind: 'events-bulk',
+    eventId: null,
+    values: buildBulkScheduleFormDraftValues(req.body),
+    error: options.error,
+    fieldErrors: options.fieldErrors || {}
+  };
+  storeEventFormDraft(req, draft);
+  return res.redirect(`/admin/events?year=${options.year}#bulk-schedule`);
 }
 
 function getParticipantValidationError(participantInput) {
@@ -1397,6 +1483,10 @@ router.get('/dashboard', requireAdmin, (req, res) => {
   const event = requestedEventId
     ? requestedRawEvent
     : (dashboardEventOptions[0] || null);
+  const todayKey = getDateKeyInTimeZone();
+  const hasUpcomingEvent = dashboardEventOptions.some(item => item.event_date >= todayKey);
+  const isSelectedEventPast = Boolean(event && event.event_date < todayKey);
+  const bulkScheduleTargetYear = getBulkScheduleTargetYear(todayKey);
   const inviteParticipants = listActiveParticipants();
 
   if (requestedEventId && !event) {
@@ -1468,6 +1558,9 @@ router.get('/dashboard', requireAdmin, (req, res) => {
     createFormEvent,
     createFormFieldErrors: eventFormDraft ? eventFormDraft.fieldErrors : {},
     createFormVisible: Boolean(eventFormDraft),
+    hasUpcomingEvent,
+    isSelectedEventPast,
+    bulkScheduleTargetYear,
     flash: req.session.flash || null
   });
   delete req.session.flash;
@@ -2965,12 +3058,67 @@ router.get('/events', requireAdmin, (req, res) => {
   const history = buildMonthlyEventHistory(events, { monthsAhead: 12 });
   const activeCreateDate = (req.query.createDate || '').trim() || null;
   const scheduledCreateDraft = takeEventFormDraft(req, 'events-create');
+  const locationsList = listLocations();
+
+  const todayKey = getDateKeyInTimeZone();
+  const {
+    bulkScheduleYear,
+    minBulkYear,
+    maxBulkYear
+  } = resolveBulkScheduleYear(req.query.year, todayKey);
+  const bookedDateSet = new Set(events.map(event => event.event_date));
+  const bulkScheduleSlots = getFourthSaturdaysForYear(bulkScheduleYear, {
+    includePast: false,
+    referenceDate: todayKey
+  }).map(slot => ({
+    ...slot,
+    alreadyBooked: bookedDateSet.has(slot.dateKey),
+    isChristmasDay: slot.dateKey.endsWith('-12-25')
+  }));
+  const bulkScheduleUnbookedCount = bulkScheduleSlots.filter(slot => !slot.alreadyBooked).length;
+
+  const latestEvent = events.slice().sort(compareEventsByDateDesc)[0] || null;
+  let bulkScheduleDefaults = {
+    title: latestEvent && latestEvent.title ? latestEvent.title : 'Dunedin Euchre Night',
+    location_id: latestEvent && latestEvent.location_id && locationsList.some(location => location.id === Number(latestEvent.location_id))
+      ? latestEvent.location_id
+      : '',
+    start_time: latestEvent && latestEvent.start_time ? latestEvent.start_time : '18:00',
+    end_time: latestEvent && latestEvent.end_time ? latestEvent.end_time : '21:00',
+    arrival_notes: ''
+  };
+  let bulkScheduleFieldErrors = {};
+  let bulkScheduleSelectedDates = null;
+
+  const bulkScheduleDraft = takeEventFormDraft(req, 'events-bulk');
+  if (bulkScheduleDraft) {
+    const draftValues = bulkScheduleDraft.values || {};
+    bulkScheduleDefaults = {
+      title: draftValues.title !== undefined ? draftValues.title : bulkScheduleDefaults.title,
+      location_id: draftValues.location_id !== undefined ? draftValues.location_id : bulkScheduleDefaults.location_id,
+      start_time: draftValues.start_time !== undefined ? draftValues.start_time : bulkScheduleDefaults.start_time,
+      end_time: draftValues.end_time !== undefined ? draftValues.end_time : bulkScheduleDefaults.end_time,
+      arrival_notes: draftValues.arrival_notes !== undefined ? draftValues.arrival_notes : ''
+    };
+    bulkScheduleFieldErrors = bulkScheduleDraft.fieldErrors || {};
+    bulkScheduleSelectedDates = Array.isArray(draftValues.event_dates)
+      ? draftValues.event_dates
+      : (draftValues.event_dates ? [draftValues.event_dates] : []);
+  }
 
   res.render('admin/events', {
     ...history,
     activeCreateDate,
     scheduledCreateDraft,
-    locations: listLocations(),
+    locations: locationsList,
+    bulkScheduleYear,
+    bulkSchedulePrevYear: bulkScheduleYear <= minBulkYear ? null : bulkScheduleYear - 1,
+    bulkScheduleNextYear: bulkScheduleYear >= maxBulkYear ? null : bulkScheduleYear + 1,
+    bulkScheduleSlots,
+    bulkScheduleUnbookedCount,
+    bulkScheduleDefaults,
+    bulkScheduleFieldErrors,
+    bulkScheduleSelectedDates,
     formatEventDate,
     formatTime,
     getEventTitle,
@@ -2980,6 +3128,173 @@ router.get('/events', requireAdmin, (req, res) => {
     flash: req.session.flash || null
   });
   delete req.session.flash;
+});
+
+// ── POST /admin/events/bulk ───────────────────────────────────
+router.post('/events/bulk', requireAdmin, (req, res) => {
+  const todayKey = getDateKeyInTimeZone();
+  const year = resolveBulkScheduleYear(req.body ? req.body.year : undefined, todayKey).bulkScheduleYear;
+  const title = normalizeText(getRawEventFormString(req.body, 'title'));
+  const location_id = parseLocationId(req.body ? req.body.location_id : undefined);
+  const start_time = getRawEventFormString(req.body, 'start_time').trim();
+  const end_time = getRawEventFormString(req.body, 'end_time').trim();
+  const arrival_notes = normalizeText(getRawEventFormString(req.body, 'arrival_notes'));
+  const rawDates = normalizeBulkScheduleDates(req.body ? req.body.event_dates : undefined);
+
+  const missingFieldErrors = {};
+  if (!title) missingFieldErrors.title = 'Title is required.';
+  if (!location_id) missingFieldErrors.location_id = 'Choose a saved location.';
+  if (!start_time) missingFieldErrors.start_time = 'Start time is required.';
+  if (!end_time) missingFieldErrors.end_time = 'End time is required.';
+
+  if (Object.keys(missingFieldErrors).length > 0) {
+    return failBulkScheduleForm(req, res, {
+      error: 'Title, location, and start/end time are required.',
+      fieldErrors: missingFieldErrors,
+      year
+    });
+  }
+
+  if (!isValidEventTimeValue(start_time)) {
+    const message = 'Enter a valid start time.';
+    return failBulkScheduleForm(req, res, {
+      error: message,
+      fieldErrors: { start_time: message },
+      year
+    });
+  }
+
+  if (!isValidEventTimeValue(end_time)) {
+    const message = 'Enter a valid end time.';
+    return failBulkScheduleForm(req, res, {
+      error: message,
+      fieldErrors: { end_time: message },
+      year
+    });
+  }
+
+  if (end_time <= start_time) {
+    const message = 'End time must be after start time.';
+    return failBulkScheduleForm(req, res, {
+      error: message,
+      fieldErrors: { end_time: message },
+      year
+    });
+  }
+
+  const locationDetails = resolveEventLocationDetails({ location_id });
+  if (locationDetails.error) {
+    return failBulkScheduleForm(req, res, {
+      error: locationDetails.error,
+      fieldErrors: { location_id: locationDetails.error },
+      year
+    });
+  }
+
+  const allowedDateSet = new Set(getFourthSaturdaysForYear(year, {
+    includePast: false,
+    referenceDate: todayKey
+  }).map(slot => slot.dateKey));
+
+  if (rawDates.length === 0) {
+    const message = 'Select at least one upcoming date.';
+    return failBulkScheduleForm(req, res, {
+      error: message,
+      fieldErrors: { event_dates: message },
+      year
+    });
+  }
+
+  const eligibleDates = rawDates.filter(dateKey => allowedDateSet.has(dateKey));
+  if (
+    eligibleDates.length === 0 ||
+    rawDates.some(dateKey => !allowedDateSet.has(dateKey))
+  ) {
+    const message = rawDates.some(dateKey => dateKey < todayKey) &&
+        !rawDates.some(dateKey => allowedDateSet.has(dateKey))
+      ? 'Select at least one upcoming date.'
+      : `Select only upcoming fourth-Saturday dates for ${year}.`;
+    return failBulkScheduleForm(req, res, {
+      error: message,
+      fieldErrors: { event_dates: message },
+      year
+    });
+  }
+
+  const result = db.transaction(() => {
+    const createdDates = [];
+    let skippedCount = 0;
+    const existingStatement = db.prepare('SELECT event_date, title FROM events WHERE event_date = ?');
+    const insertStatement = db.prepare(`
+      INSERT INTO events (
+        title,
+        public_slug,
+        event_date,
+        location_id,
+        location_name,
+        location_address,
+        location_image,
+        map_image,
+        map_embed_url,
+        map_link_url,
+        start_time,
+        end_time,
+        arrival_notes,
+        notes,
+        is_published,
+        show_public_roster
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    for (const dateKey of eligibleDates) {
+      if (!allowedDateSet.has(dateKey)) {
+        skippedCount += 1;
+        continue;
+      }
+
+      const existing = existingStatement.all(dateKey).filter(row => !isTestEvent(row));
+      if (existing.length > 0) {
+        skippedCount += 1;
+        continue;
+      }
+
+      insertStatement.run(
+        title,
+        null,
+        dateKey,
+        locationDetails.location_id,
+        locationDetails.location_name,
+        locationDetails.location_address,
+        locationDetails.location_image,
+        null,
+        locationDetails.map_embed_url,
+        locationDetails.map_link_url,
+        start_time,
+        end_time,
+        arrival_notes,
+        arrival_notes,
+        0,
+        0
+      );
+      createdDates.push(dateKey);
+    }
+
+    return { createdDates, skippedCount };
+  })();
+
+  clearEventFormDraft(req);
+
+  if (result.createdDates.length === 0) {
+    req.session.flash = {
+      type: 'info',
+      message: 'All selected dates already have an event booked. No new drafts were created.'
+    };
+    return res.redirect(`/admin/events?year=${year}#bulk-schedule`);
+  }
+
+  req.session.flash = `Created ${result.createdDates.length} draft event${result.createdDates.length === 1 ? '' : 's'} for ${year} (starting ${formatEventDate(result.createdDates[0])})${result.skippedCount > 0 ? `. Skipped ${result.skippedCount} already-booked date${result.skippedCount === 1 ? '' : 's'}.` : '.'}`;
+  return res.redirect(`/admin/events?year=${year}#scheduled-${result.createdDates[0]}`);
 });
 
 // ── GET /admin/logout ─────────────────────────────────────────
