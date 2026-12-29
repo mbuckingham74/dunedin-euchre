@@ -935,20 +935,28 @@ test('participant create route reactivates instead of duplicating an existing em
   }]);
 });
 
-test('Manage Roster offers confirmed deletion for active and removed shared invites', async () => {
+test('Global Roster page offers confirmed deletion for active and removed shared invites', async () => {
   const active = insertParticipant({ name: "Pat O'Brien and Jo", party_members: '["Pat O\'Brien","Jo"]' });
   const removed = insertParticipant({ name: 'Removed Person', email: 'removed@example.com', rsvp_token: 'removed-token', active: 0 });
   const cookie = await signInAsAdmin();
-  const response = await request(`${baseUrl}/admin/participants`, { headers: { cookie } });
+  const response = await request(`${baseUrl}/admin/roster`, { headers: { cookie } });
   const body = await response.text();
 
   assert.equal(response.status, 200);
+  assert.match(body, /id="add-member"/);
+  assert.match(body, /Add Player/);
+  assert.match(body, /id="edit-party-member-composer"/);
+  assert.match(body, /data-confirm="Remove \(deactivate\)/);
+  assert.match(body, /data-confirm="Reactivate Removed Person/);
   for (const participant of [active, removed]) {
     assert.match(body, new RegExp(`action="/admin/participants/${participant.id}/permanent-delete"`));
   }
   assert.match(body, /data-confirm="Permanently delete Pat O&#39;Brien and Jo/);
   assert.match(body, /This cannot be undone\./);
   assert.match(body, /Delete permanently erases the shared invite and its RSVP history for all events\./);
+  assert.doesNotMatch(body, /Viewing RSVPs & links for:/);
+  assert.doesNotMatch(body, /Edit RSVP for/);
+  assert.doesNotMatch(body, /preview\?participantId=/);
 });
 
 test('roster confirmation cancels deletion and safely displays names containing quotes', () => {
@@ -1219,7 +1227,7 @@ test('admin RSVP override shows a validation error when no valid attendee is sel
   assert.match(redirectedBody, /Choose who is coming before saving this RSVP\./);
 });
 
-test('Dashboard Record a reply and Add a player links preserve the later selected event (UX-04)', async () => {
+test('Dashboard View attendees and Add a player links preserve the later selected event (UX-04)', async () => {
   insertParticipant();
   const earlier = insertEvent({ title: 'Earlier Euchre Night', event_date: '2999-04-15' });
   const later = insertEvent({ title: 'Later Euchre Night', event_date: '2999-05-15' });
@@ -1231,10 +1239,10 @@ test('Dashboard Record a reply and Add a player links preserve the later selecte
   const body = await response.text();
 
   assert.equal(response.status, 200);
-  assert.match(body, new RegExp(`href="/admin/participants\\?eventId=${later.id}"[^>]*>Record a reply / player list</a>`));
+  assert.match(body, new RegExp(`href="/admin/participants\\?eventId=${later.id}"[^>]*>View attendees / record reply</a>`));
   assert.match(
     body,
-    new RegExp(`href="/admin/participants\\?eventId=${later.id}#add-member"[^>]*>Add a player</a>`)
+    /href="\/admin\/roster#add-member"[^>]*>Add a player<\/a>/
   );
   assert.doesNotMatch(body, /href="\/admin\/participants"/);
   assert.doesNotMatch(body, /href="\/admin\/participants#add-member"/);
@@ -1277,10 +1285,19 @@ test('admin nav renders three primary tabs plus a More menu and marks More activ
     headers: { cookie }
   });
   const participantsBody = await participantsResponse.text();
-  assert.match(participantsBody, /href="\/admin\/roster" class="nav-link nav-active">Roster<\/a>/);
+  assert.match(participantsBody, /href="\/admin\/dashboard" class="nav-link nav-active">Next Game<\/a>/);
+  assert.match(participantsBody, /href="\/admin\/roster" class="nav-link">Roster<\/a>/);
+
+  const rosterResponse = await request(`${baseUrl}/admin/roster`, {
+    headers: { cookie }
+  });
+  const rosterBody = await rosterResponse.text();
+  assert.equal(rosterResponse.status, 200);
+  assert.match(rosterBody, /href="\/admin\/roster" class="nav-link nav-active">Roster<\/a>/);
+  assert.match(rosterBody, /href="\/admin\/dashboard" class="nav-link">Next Game<\/a>/);
 });
 
-test('Participants page for a later event shows that event and distinguishes scope (UX-04)', async () => {
+test('Event Attendees page for a later event shows that event only, with no global roster controls (UX-04)', async () => {
   insertParticipant();
   const earlier = insertEvent({ title: 'Earlier Euchre Night', event_date: '2999-04-15' });
   const later = insertEvent({ title: 'Later Euchre Night', event_date: '2999-05-15' });
@@ -1298,20 +1315,27 @@ test('Participants page for a later event shows that event and distinguishes sco
   assert.match(body, new RegExp(`value="${later.id}"[^>]*selected`));
   assert.doesNotMatch(body, new RegExp(`value="${earlier.id}"[^>]*selected`));
   assert.match(body, /This event only/);
-  assert.match(body, /All events \(shared directory\)/);
+  assert.match(body, /Updates here apply to this event only\. Need to add, edit, or remove a player from all games\?/);
+  assert.match(body, /<a href="\/admin\/roster">Manage Global Roster<\/a>/);
+  assert.doesNotMatch(body, /All events \(shared directory\)/);
   assert.match(
     body,
     new RegExp(`href="/admin/dashboard\\?eventId=${later.id}"[^>]*>Back to Dashboard`)
   );
-  assert.match(body, /Edit member \(all events\)/);
-  assert.match(body, /Remove \(all events\)/);
-  assert.match(body, /Delete permanently \(all events\)/);
-  assert.match(body, /data-confirm="Permanently delete Alice Example/);
+  assert.doesNotMatch(body, /Add Participant/);
+  assert.doesNotMatch(body, /id="add-member"/);
+  assert.doesNotMatch(body, /Edit member \(all events\)/);
+  assert.doesNotMatch(body, /Remove \(all events\)/);
+  assert.doesNotMatch(body, /Delete permanently \(all events\)/);
+  assert.doesNotMatch(body, /permanent-delete/);
+  assert.doesNotMatch(body, /More actions for/);
+  assert.doesNotMatch(body, /id="edit-modal"/);
+  assert.doesNotMatch(body, /data-confirm="Permanently delete Alice Example/);
   assert.match(body, /Save RSVP for this event/);
   assert.match(body, /This override applies to this event only/);
   assert.match(body, new RegExp(`/admin/event/${later.id}/preview\\?participantId=`));
   const eventIdInputs = body.match(new RegExp(`name="event_id" value="${later.id}"`, 'g')) || [];
-  assert.ok(eventIdInputs.length >= 4, `expected event_id hidden inputs on participant forms, saw ${eventIdInputs.length}`);
+  assert.ok(eventIdInputs.length >= 1, `expected event_id hidden inputs on participant forms, saw ${eventIdInputs.length}`);
 });
 
 test('Saving an RSVP override for the later event only changes that event and redirects back to it (UX-04)', async () => {
@@ -1526,6 +1550,75 @@ test('Deactivating, reactivating, and permanently deleting while viewing the lat
   assert.equal(db.prepare('SELECT * FROM participants WHERE id = ?').get(inactive.id), undefined);
 });
 
+test('Global roster mutations with return_to=roster redirect to /admin/roster, while posts without it keep the participants redirect', async () => {
+  const existing = insertParticipant({
+    name: 'Existing Person',
+    email: 'existing-roster@example.com',
+    rsvp_token: 'existing-roster-token'
+  });
+  const inactive = insertParticipant({
+    name: 'Inactive Roster Person',
+    email: 'inactive-roster@example.com',
+    rsvp_token: 'inactive-roster-token',
+    active: 0
+  });
+  const later = insertEvent({ title: 'Later Euchre Night', event_date: '2999-05-15' });
+  const cookie = await signInAsAdmin();
+
+  async function postToRoster(url, params) {
+    const response = await request(`${baseUrl}${url}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', cookie },
+      body: new URLSearchParams(params),
+      redirect: 'manual'
+    });
+    assert.equal(response.status, 302, url);
+    assert.equal(response.headers.get('location'), '/admin/roster', url);
+    return response;
+  }
+
+  await postToRoster('/admin/participants', {
+    return_to: 'roster',
+    event_id: String(later.id),
+    email: 'roster-added@example.com',
+    party_member_names: 'Roster Added'
+  });
+  const added = db.prepare('SELECT * FROM participants WHERE email = ?').get('roster-added@example.com');
+  assert.ok(added);
+
+  await postToRoster(`/admin/participants/${existing.id}/update`, {
+    return_to: 'roster',
+    email: 'roster-updated@example.com',
+    party_member_names: 'Roster Updated'
+  });
+  assert.equal(
+    db.prepare('SELECT email FROM participants WHERE id = ?').get(existing.id).email,
+    'roster-updated@example.com'
+  );
+
+  await postToRoster(`/admin/participants/${added.id}/delete`, { return_to: 'roster' });
+  assert.equal(db.prepare('SELECT active FROM participants WHERE id = ?').get(added.id).active, 0);
+
+  await postToRoster(`/admin/participants/${added.id}/reactivate`, { return_to: 'roster' });
+  assert.equal(db.prepare('SELECT active FROM participants WHERE id = ?').get(added.id).active, 1);
+
+  await postToRoster(`/admin/participants/${inactive.id}/permanent-delete`, { return_to: 'roster' });
+  assert.equal(db.prepare('SELECT * FROM participants WHERE id = ?').get(inactive.id), undefined);
+
+  const scopedResponse = await request(`${baseUrl}/admin/participants`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', cookie },
+    body: new URLSearchParams({
+      event_id: String(later.id),
+      email: 'scoped-added@example.com',
+      party_member_names: 'Scoped Added'
+    }),
+    redirect: 'manual'
+  });
+  assert.equal(scopedResponse.status, 302);
+  assert.equal(scopedResponse.headers.get('location'), `/admin/participants?eventId=${later.id}`);
+});
+
 test('Participants page with an explicit invalid eventId does not silently fall back to another event (UX-04)', async () => {
   const earlier = insertEvent({ title: 'Earlier Euchre Night', event_date: '2999-04-15' });
   const cookie = await signInAsAdmin();
@@ -1555,17 +1648,28 @@ test('UX-04 scope changes introduce no inline handlers and keep confirm/modal wi
   for (const [label, source] of [['participants', participants], ['dashboard', dashboard], ['roster', roster]]) {
     assert.doesNotMatch(source, /\son[a-z]+\s*=/i, `${label} should not contain inline handlers`);
   }
-  assert.match(participants, /data-confirm="Permanently delete/);
-  assert.match(participants, /data-confirm="Reactivate/);
-  assert.match(participants, /data-confirm="Remove \(deactivate\)/);
-  assert.match(participants, /data-modal-backdrop="edit-modal"/);
+  assert.doesNotMatch(participants, /data-confirm="Permanently delete/);
+  assert.doesNotMatch(participants, /data-confirm="Reactivate/);
+  assert.doesNotMatch(participants, /data-confirm="Remove \(deactivate\)/);
+  assert.doesNotMatch(participants, /data-modal-backdrop="edit-modal"/);
   assert.match(participants, /data-modal-backdrop="response-modal"/);
-  assert.match(participants, /data-close-modal="edit-modal"/);
+  assert.doesNotMatch(participants, /data-close-modal="edit-modal"/);
   assert.match(participants, /data-close-modal="response-modal"/);
   assert.match(participants, /name="event_id"/);
   assert.match(participants, /preview\?participantId=/);
   assert.match(dashboard, /participants\?eventId=/);
-  assert.match(roster, /ongoing shared list for all games/);
+  assert.match(dashboard, /roster#add-member/);
+  assert.match(roster, /data-confirm="Permanently delete/);
+  assert.match(roster, /data-confirm="Reactivate/);
+  assert.match(roster, /data-confirm="Remove \(deactivate\)/);
+  assert.match(roster, /data-modal-backdrop="edit-modal"/);
+  assert.match(roster, /data-close-modal="edit-modal"/);
+  assert.doesNotMatch(roster, /data-modal-backdrop="response-modal"/);
+  assert.match(roster, /id="add-member"/);
+  assert.match(roster, /id="edit-party-member-composer"/);
+  assert.match(roster, /name="return_to" value="roster"/);
+  assert.match(roster, /Adds a player or household to the global roster for every future event\./);
+  assert.match(roster, /Global Roster/);
 });
 
 test('admin preview route renders the guest RSVP page in isolated preview mode', async () => {
@@ -1960,9 +2064,9 @@ test('participants and roster pages show active addresses and total people (UX-1
 
   assert.equal(rosterResponse.status, 200);
   const rosterBody = await rosterResponse.text();
-  assert.match(rosterBody, /<strong>4 active addresses<\/strong>[\s\S]*?<strong>5 people<\/strong> on today's active list\./);
-  assert.match(rosterBody, /\(2 people\)/);
-  assert.match(rosterBody, /\(1 person\)/);
+  assert.match(rosterBody, /\(4 active addresses · 5 people\)/);
+  assert.match(rosterBody, /participant-people-badge">2 people<\/span>/);
+  assert.match(rosterBody, /2 people on this address/);
 });
 
 test('admin can queue the default day-before reminder for invite recipients', async () => {
@@ -2077,8 +2181,8 @@ test('dashboard renders the plain-English 1-2-3 checklist for the selected game'
   assert.match(body, /<span class="count-lbl">Maybe<\/span>/);
   assert.match(body, /<span class="count-lbl">Can't come<\/span>/);
   assert.match(body, /<span class="count-lbl">No reply yet<\/span>/);
-  assert.match(body, new RegExp(`href="/admin/participants\\?eventId=${event.id}"[^>]*>Record a reply / player list</a>`));
-  assert.match(body, new RegExp(`href="/admin/participants\\?eventId=${event.id}#add-member"[^>]*>Add a player</a>`));
+  assert.match(body, new RegExp(`href="/admin/participants\\?eventId=${event.id}"[^>]*>View attendees / record reply</a>`));
+  assert.match(body, /href="\/admin\/roster#add-member"[^>]*>Add a player<\/a>/);
   // With no replies yet the Recent replies section is not rendered at all.
   assert.doesNotMatch(body, /Recent replies/);
   assert.doesNotMatch(body, /No replies yet\./);
@@ -3510,20 +3614,25 @@ test('roster page shows the global invite list from the database', async () => {
   assert.equal(response.status, 200);
   const body = await response.text();
   assert.match(body, /Global Roster/);
-  assert.match(body, /Everyone currently signed up to receive RSVP invitations\./);
-  assert.match(body, /Manage Roster/);
-  assert.match(body, /Add Member To Roster/);
-  assert.match(body, /href="\/admin\/participants#add-member"/);
-  assert.match(body, /<strong>2 active addresses<\/strong>\s*·\s*<strong>2 people<\/strong> on today's active list\./);
+  assert.match(body, /Adds a player or household to the global roster for every future event\./);
+  assert.doesNotMatch(body, /Everyone currently signed up to receive RSVP invitations\./);
+  assert.doesNotMatch(body, /Manage Roster/);
+  assert.doesNotMatch(body, /Add Member To Roster/);
+  assert.doesNotMatch(body, /href="\/admin\/participants#add-member"/);
+  assert.match(body, /\(2 active addresses · 2 people\)/);
   assert.match(body, /Alice Invitee/);
   assert.match(body, /alice\.invitee@example\.com/);
   assert.match(body, /Bob Invitee/);
   assert.match(body, /bob\.invitee@example\.com/);
-  assert.doesNotMatch(body, /Inactive Invitee/);
-  assert.doesNotMatch(body, /inactive\.invitee@example\.com/);
+  assert.match(body, /Inactive Invitee/);
+  assert.match(body, /inactive\.invitee@example\.com/);
+  assert.match(body, /Removed/);
+  assert.match(body, /Reactivate/);
+  assert.doesNotMatch(body, /Viewing RSVPs & links for:/);
+  assert.doesNotMatch(body, /Edit RSVP for/);
 });
 
-test('participants page exposes the add-member anchor for roster shortcuts', async () => {
+test('Event Attendees page has no add-member anchor, while Global Roster exposes it', async () => {
   const cookie = await signInAsAdmin();
 
   const response = await request(`${baseUrl}/admin/participants`, {
@@ -3532,11 +3641,24 @@ test('participants page exposes the add-member anchor for roster shortcuts', asy
 
   assert.equal(response.status, 200);
   const body = await response.text();
-  assert.match(body, /id="add-member"/);
-  assert.match(body, /Add Participant/);
-  assert.match(body, /data-party-open="edit"/);
-  assert.match(body, /id="edit-party-member-composer"/);
-  assert.match(body, /placeholder="Person name"/);
+  assert.doesNotMatch(body, /id="add-member"/);
+  assert.doesNotMatch(body, /Add Participant/);
+  assert.doesNotMatch(body, /data-party-open="edit"/);
+  assert.doesNotMatch(body, /id="edit-party-member-composer"/);
+  assert.doesNotMatch(body, /placeholder="Person name"/);
+
+  const rosterResponse = await request(`${baseUrl}/admin/roster`, {
+    headers: { cookie }
+  });
+
+  assert.equal(rosterResponse.status, 200);
+  const rosterBody = await rosterResponse.text();
+  assert.match(rosterBody, /id="add-member"/);
+  assert.match(rosterBody, /Add Player/);
+  assert.match(rosterBody, /data-party-open="add"/);
+  assert.match(rosterBody, /data-party-open="edit"/);
+  assert.match(rosterBody, /id="edit-party-member-composer"/);
+  assert.match(rosterBody, /placeholder="Person name"/);
 });
 
 test('testing workspace is available from admin and shows the end-to-end tools', async () => {
@@ -4799,7 +4921,7 @@ test('dashboard shows a clickable edit action for a selected draft event', async
   assert.match(body, new RegExp(`href="/admin/event/${event.id}/edit"[^>]*>Edit game</a>`));
   assert.match(body, />Publish game page</);
   assert.match(body, /No players yet\./);
-  assert.match(body, new RegExp(`href="/admin/participants\\?eventId=${event.id}#add-member"[^>]*>Add players</a>`));
+  assert.match(body, /href="\/admin\/roster#add-member"[^>]*>Add players<\/a>/);
   assert.doesNotMatch(body, /Upcoming Schedule/);
 });
 

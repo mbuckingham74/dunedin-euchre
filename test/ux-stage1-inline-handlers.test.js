@@ -68,6 +68,7 @@ test('admin views that need the rewired listeners load admin.js via assetPath', 
     'views/admin/events.ejs',
     'views/admin/stats.ejs',
     'views/admin/participants.ejs',
+    'views/admin/roster.ejs',
     'views/admin/locations.ejs',
     'views/admin/testing.ejs',
     'views/admin/notifications.ejs',
@@ -102,13 +103,19 @@ test('toggle, modal, and sort controls use data attributes instead of inline han
   assert.doesNotMatch(stats, /function sortTable/);
 
   const participants = readView('views/admin/participants.ejs');
-  assert.match(participants, /data-modal-backdrop="edit-modal"/);
+  const roster = readView('views/admin/roster.ejs');
+  assert.doesNotMatch(participants, /data-modal-backdrop="edit-modal"/);
   assert.match(participants, /data-modal-backdrop="response-modal"/);
-  assert.match(participants, /data-close-modal="edit-modal"/);
+  assert.doesNotMatch(participants, /data-close-modal="edit-modal"/);
   assert.match(participants, /data-close-modal="response-modal"/);
+  assert.match(roster, /data-modal-backdrop="edit-modal"/);
+  assert.match(roster, /data-close-modal="edit-modal"/);
+  assert.doesNotMatch(roster, /data-modal-backdrop="response-modal"/);
   // Page-specific helpers remain available (also used by the Escape handler).
-  assert.match(participants, /function closeEditModal\(/);
+  assert.doesNotMatch(participants, /function closeEditModal\(/);
   assert.match(participants, /function closeResponseModal\(/);
+  assert.match(roster, /function closeEditModal\(/);
+  assert.ok(roster.includes("<%= assetPath('/js/admin.js') %>"));
 });
 
 test('admin.js wires the data-* replacements', () => {
@@ -296,7 +303,8 @@ test('dashboard template uses a single card with an auto-submit month switcher a
   assert.doesNotMatch(dashboard, /No replies yet/);
   assert.doesNotMatch(dashboard, /onclick\s*=|onsubmit\s*=|onchange\s*=/i);
 
-  assert.match(nav, /href="\/admin\/roster" class="nav-link<%= \(active === 'roster' \|\| active === 'participants'\) \? ' nav-active' : '' %>">Roster<\/a>/);
+  assert.match(nav, /href="\/admin\/roster" class="nav-link<%= active === 'roster' \? ' nav-active' : '' %>">Roster<\/a>/);
+  assert.match(nav, /href="\/admin\/dashboard" class="nav-link<%= \(active === 'dashboard' \|\| active === 'participants'\) \? ' nav-active' : '' %>">Next Game<\/a>/);
   assert.doesNotMatch(nav, />Players<\/a>/);
 });
 
@@ -667,34 +675,61 @@ test('clicking Edit member closes its owning participant action menu', () => {
   orphanButton.handlers.click();
 });
 
-test('participants template gives row menus unique names and hooks up label associations', () => {
+test('participants template is Event Attendees only and roster template hooks up add/edit labels', () => {
   const participants = readView('views/admin/participants.ejs');
+  const roster = readView('views/admin/roster.ejs');
 
-  assert.equal((participants.match(/aria-label="More actions for <%= p\.name %>"/g) || []).length, 2);
-  assert.ok(participants.includes('aria-label="Edit RSVP for <%= p.name %> for <%= selectedEvent.event_date %>"'));
+  assert.doesNotMatch(participants, /aria-label="More actions for/);
+  assert.doesNotMatch(participants, /participant-actions-menu/);
+  assert.equal((participants.match(/aria-label="Edit RSVP for <%= p\.name %> for <%= selectedEvent\.event_date %>"/g) || []).length, 1);
   assert.ok(participants.includes('>Edit RSVP for <%= selectedEvent.event_date %></button>'));
   assert.ok(participants.includes('for="participants-event-select"'));
   assert.ok(participants.includes('id="participants-event-select"'));
-  assert.ok(participants.includes('for="add-participant-email"'));
-  assert.ok(participants.includes('id="add-participant-email"'));
-  assert.ok(participants.includes('for="edit-email"'));
+  assert.doesNotMatch(participants, /for="add-participant-email"/);
+  assert.doesNotMatch(participants, /for="edit-email"/);
   assert.ok(participants.includes('for="response-status"'));
   assert.ok(participants.includes('for="response-comment"'));
   assert.ok(participants.includes('btn-secondary btn-sm participant-event-load'));
   assert.ok(participants.includes('class="participant-event-url"'));
+  assert.doesNotMatch(participants, /\son[a-z]+\s*=/i);
+  assert.ok(roster.includes('for="add-participant-email"'));
+  assert.ok(roster.includes('id="add-participant-email"'));
+  assert.ok(roster.includes('for="edit-email"'));
+  assert.ok(roster.includes('id="edit-email"'));
+  assert.ok(roster.includes('id="add-party-member-list"'));
+  assert.ok(roster.includes('data-party-open="add"'));
+  assert.ok(roster.includes('data-party-draft="add"'));
+  assert.ok(roster.includes('data-party-save="add"'));
+  assert.ok(roster.includes('data-party-cancel="add"'));
+  assert.ok(roster.includes('id="edit-party-member-list"'));
+  assert.ok(roster.includes('data-party-open="edit"'));
+  assert.doesNotMatch(roster, /\son[a-z]+\s*=/i);
+  assert.doesNotMatch(roster, /Viewing RSVPs/);
+  assert.doesNotMatch(roster, /preview\?participantId=/);
 });
 
-test('participants table CSS wraps button rows, rebalances columns, and keeps the email field usable', () => {
+test('participants and roster table CSS wrap button rows, rebalance columns, and keep the email field usable', () => {
   assert.match(cssSource, /\.participant-rsvp-links \{\n[^}]*flex-wrap: wrap;\n[^}]*min-width: 0;/);
   assert.match(cssSource, /\.participant-actions \{\n[^}]*flex-wrap: wrap;[\s\S]*?min-width: 0;/);
-  assert.match(cssSource, /\.participant-player-column \{ width: 28%; \}/);
-  assert.match(cssSource, /\.participant-response-column \{ width: 22%; \}/);
-  assert.match(cssSource, /\.participant-link-column \{ width: 21%; \}/);
-  assert.match(cssSource, /\.participant-actions-column \{ width: 29%; \}/);
+  assert.match(cssSource, /\.participant-player-column \{ width: 30%; \}/);
+  assert.match(cssSource, /\.participant-response-column \{ width: 28%; \}/);
+  assert.match(cssSource, /\.participant-link-column \{ width: 22%; \}/);
+  assert.match(cssSource, /\.participant-actions-column \{ width: 20%; \}/);
+  assert.match(cssSource, /\.roster-table \{ table-layout: fixed; \}/);
+  assert.match(cssSource, /\.roster-player-column \{ width: 26%; \}/);
+  assert.match(cssSource, /\.roster-email-column \{ width: 31%; \}/);
+  assert.match(cssSource, /\.roster-status-column \{ width: 11%; \}/);
+  assert.match(cssSource, /\.roster-actions-column \{ width: 32%; \}/);
+  assert.match(cssSource, /\.roster-actions \{\n[^}]*flex-wrap: wrap;/);
+  assert.match(cssSource, /\.roster-table tbody tr:nth-child\(odd\) td \{ background: #ffffff; \}/);
+  assert.match(cssSource, /\.roster-table tbody tr:nth-child\(even\) td \{ background: #f2f8fb; \}/);
+  assert.match(cssSource, /\.roster-table td \{\n[^}]*border-bottom: 1px solid #bfd7e2;/);
+  assert.match(cssSource, /\.roster-table thead th \{\n\s*border-bottom: 2px solid #a9c7d6;/);
+  assert.match(cssSource, /\.roster-table tbody tr\.row-active td:first-child \{ border-left-color: #0096c7; \}/);
+  assert.match(cssSource, /\.roster-table tbody tr\.row-inactive td:first-child \{ border-left-color: #94a3b8; \}/);
+  assert.match(cssSource, /\.roster-table tbody tr\.row-inactive td \{ opacity: 0\.62; \}/);
+  assert.match(cssSource, /\.participants-table tbody tr:nth-child\(even\) td \{ background: #f2f8fb; \}/);
   assert.equal((cssSource.match(/\.participants-table-wrap \{ overflow: visible; \}/g) || []).length, 1);
   assert.doesNotMatch(cssSource, /max-width: 1180px\) and \(min-width: 901px\)/);
   assert.match(cssSource, /#add-member \.participants-add-email \{\n\s*flex: 1 1 240px;\n\s*min-width: 220px;/);
-  assert.match(cssSource, /\.participant-actions-toggle::after \{/);
-  assert.match(cssSource, /\.participant-actions-menu\[open\] > \.participant-actions-toggle::after \{/);
-  assert.match(cssSource, /\.participant-actions-toggle:focus-visible \{\n\s*outline: 3px solid var\(--blue\);/);
 });

@@ -89,8 +89,8 @@
               </div>
 
               <div class="dashboard-rsvp-actions">
-                <a href="/admin/participants?eventId=<%= event.id %>" class="btn-secondary dashboard-strip-btn">Record a reply / player list</a>
-                <a href="/admin/participants?eventId=<%= event.id %>#add-member" class="btn-secondary dashboard-strip-btn">Add a player</a>
+                <a href="/admin/participants?eventId=<%= event.id %>" class="btn-secondary dashboard-strip-btn">View attendees / record reply</a>
+                <a href="/admin/roster#add-member" class="btn-secondary dashboard-strip-btn">Add a player</a>
               </div>
             </div>
 
@@ -134,7 +134,7 @@
                 <div class="dashboard-step-body">
                   <% if (inviteParticipants.length === 0) { %>
                     <p class="dashboard-step-text">No players yet.</p>
-                    <a href="/admin/participants?eventId=<%= event.id %>#add-member" class="btn-secondary dashboard-step-btn">Add players</a>
+                    <a href="/admin/roster#add-member" class="btn-secondary dashboard-step-btn">Add players</a>
                   <% } else if (!hasInvitesSent) { %>
                     <p class="dashboard-step-text"><%= activeAudience.addressCount %> household<%= activeAudience.addressCount === 1 ? '' : 's' %> · <%= formatPeopleLabel(activeAudience.peopleCount) %></p>
                     <a href="/admin/event/<%= event.id %>/invite-preview" class="btn-primary dashboard-step-btn">Preview &amp; send invites</a>

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Dunedin Euchre – Participants</title>
+  <title>Dunedin Euchre – Attendees</title>
   <link rel="stylesheet" href="<%= assetPath('/css/styles.css') %>">
 </head>
 <body class="admin-page">
@@ -21,14 +21,17 @@
 
     <div class="card admin-card" style="margin-bottom:1.5rem;">
       <div class="card-header">
-        <h2 class="card-title">RSVP Link Event</h2>
+        <h2 class="card-title">Event Attendees</h2>
       </div>
 
       <% if (selectedEvent) { %>
         <div class="participant-event-banner">
           <strong>Viewing RSVPs & links for:</strong>
           <%= getEventTitle(selectedEvent) %> · <%= formatEventDate(selectedEvent.event_date) %>
-          <span class="participant-event-scope">RSVP edits: <strong>This event only</strong> · Member edits: <strong>All events (shared directory)</strong>.</span>
+          <% if (isPastEvent) { %>
+            <span class="status-pill pill-no">Past event</span>
+          <% } %>
+          <span class="participant-event-scope">Updates here apply to this event only. Need to add, edit, or remove a player from all games? <a href="/admin/roster">Manage Global Roster</a></span>
         </div>
       <% } %>
 
@@ -65,60 +68,18 @@
       <% } %>
     </div>
 
-    <div id="add-member" class="card admin-card admin-anchor-section" style="margin-bottom:1.5rem;">
-      <div class="card-header">
-        <div class="admin-card-header-text">
-          <h2 class="card-title">Add Participant</h2>
-          <p class="admin-card-copy">All events (shared directory): adding a person adds them for all future events<% if (selectedEvent) { %>, not just <%= getEventTitle(selectedEvent) %> · <%= formatEventDate(selectedEvent.event_date) %><% } %>.</p>
-        </div>
-      </div>
-      <form method="POST" action="/admin/participants" class="inline-form participants-add-form">
-        <input type="hidden" name="_csrf" value="<%= _csrf %>">
-        <input type="hidden" name="selected_event_id" value="<%= selectedEvent ? selectedEvent.id : '' %>">
-        <input type="hidden" name="event_id" value="<%= selectedEvent ? selectedEvent.id : '' %>">
-        <div class="form-row participants-add-row">
-          <div class="form-group participants-add-email">
-            <label for="add-participant-email" class="form-label">Email</label>
-            <input type="email" id="add-participant-email" name="email" class="form-input" required placeholder="email@example.com">
-          </div>
-          <div class="form-group party-member-group participants-add-party">
-            <label class="form-label">Who is on this invite?</label>
-            <div id="add-party-member-list" class="party-member-list" data-party-member-list></div>
-            <div class="party-member-actions">
-              <button type="button" class="btn-secondary btn-sm" data-party-open="add">Add person</button>
-            </div>
-            <div id="add-party-member-composer" class="party-member-composer party-member-composer-hidden">
-              <label for="add-party-member-draft" class="form-label">Add person</label>
-              <div class="party-member-composer-row">
-                <input
-                  type="text"
-                  id="add-party-member-draft"
-                  class="form-input"
-                  data-party-draft="add"
-                  placeholder="Person name"
-                >
-                <button type="button" class="btn-primary btn-sm" data-party-save="add">Add</button>
-                <button type="button" class="btn-secondary btn-sm" data-party-cancel="add">Cancel</button>
-              </div>
-            </div>
-            <p class="form-help">Use one box per person sharing this email address.</p>
-          </div>
-          <button type="submit" class="btn-primary participants-add-submit">Add</button>
-        </div>
-      </form>
-    </div>
-
     <section class="card admin-card">
-      <h2 class="card-title" style="margin-bottom:1rem;">
-        All Participants
-        <span style="font-size:0.95rem;font-weight:400;color:var(--gray-500);">
-          (<%= activeAudience.addressCount %> active addresses · <%= formatPeopleLabel(activeAudience.peopleCount) %>)
-        </span>
-      </h2>
-      <p class="admin-card-note" style="margin-bottom:1rem;">
-        <strong>This event only:</strong> Edit RSVP changes only the selected event above<% if (selectedEvent) { %> (<%= getEventTitle(selectedEvent) %> · <%= formatEventDate(selectedEvent.event_date) %>)<% } %>.
-        <strong>All events (shared directory):</strong> Edit member, Remove/Deactivate, Reactivate, and Delete permanently affect every future event.
-        Remove stops future invitations and keeps RSVP history. Delete permanently erases the shared invite and its RSVP history for all events.
+      <h2 class="card-title" style="margin-bottom:1rem;">Attendees</h2>
+      <% if (rsvpCounts) { %>
+        <div class="dashboard-count-strip participants-count-strip" style="margin-bottom:0.5rem;">
+          <div class="admin-count-box dashboard-count-tile count-yes"><span class="count-num"><%= rsvpCounts.yes %></span><span class="count-lbl">Coming</span></div>
+          <div class="admin-count-box dashboard-count-tile count-maybe"><span class="count-num"><%= rsvpCounts.maybe %></span><span class="count-lbl">Maybe</span></div>
+          <div class="admin-count-box dashboard-count-tile count-no"><span class="count-num"><%= rsvpCounts.no %></span><span class="count-lbl">Can't come</span></div>
+          <div class="admin-count-box dashboard-count-tile count-none"><span class="count-num"><%= rsvpCounts.pending %></span><span class="count-lbl">No reply yet</span></div>
+        </div>
+      <% } %>
+      <p style="font-size:0.95rem;font-weight:400;color:var(--gray-500);margin:0 0 1rem;">
+        (<%= activeAudience.addressCount %> active addresses · <%= formatPeopleLabel(activeAudience.peopleCount) %>)
       </p>
       <div class="participants-table-wrap">
         <table class="admin-table participants-table">
@@ -131,12 +92,17 @@
           <thead>
             <tr>
               <th>Player / Household</th>
-              <th>RSVP (this event)</th>
+              <th>RSVP</th>
               <th>RSVP Link</th>
-              <th>Actions</th>
+              <th>Action</th>
             </tr>
           </thead>
           <tbody>
+            <% if (participants.length === 0) { %>
+              <tr>
+                <td colspan="4" style="text-align:center;color:var(--gray-500);padding:1.5rem 1rem;">No attendees yet.</td>
+              </tr>
+            <% } %>
             <% participants.forEach(function(p) { %>
               <% const rowClasses = []; %>
               <% if (!p.active) rowClasses.push('row-inactive'); %>
@@ -159,8 +125,8 @@
                     <div class="participant-members-line">Members: <%= p.partyMembers.join(', ') %> · <%= formatPeopleLabel(p.partyMembers.length) %> on this address</div>
                   <% } %>
                 </td>
-                <td data-label="RSVP (this event)" class="participant-response-cell">
-                  <% if (p.active && selectedEvent) { %>
+                <td data-label="RSVP" class="participant-response-cell">
+                  <% if (selectedEvent && (p.active || (p.currentResponse && p.currentResponse.status))) { %>
                     <div class="participant-response-summary">
                       <span class="status-pill <%= getParticipantResponseTone(p.currentResponse) %>"><%= getParticipantResponseLabel(p.currentResponse) %></span>
                       <div class="participant-response-copy">
@@ -200,74 +166,23 @@
                     <span style="color:var(--gray-400);">—</span>
                   <% } %>
                 </td>
-                <td data-label="Actions" class="actions-cell">
+                <td data-label="Action" class="actions-cell">
                   <div class="participant-actions">
-                  <% if (p.active) { %>
-                    <% if (selectedEvent) { %>
-                      <button
-                        type="button"
-                        class="btn-sm btn-secondary edit-response-btn participant-edit-rsvp-btn"
-                        aria-label="Edit RSVP for <%= p.name %> for <%= selectedEvent.event_date %>"
-                        title="This event only"
-                        data-id="<%= p.id %>"
-                        data-name="<%= p.name %>"
-                        data-event-title="<%= getEventTitle(selectedEvent) %>"
-                        data-event-date="<%= formatEventDate(selectedEvent.event_date) %>"
-                        data-response-status="<%= p.currentResponse && p.currentResponse.status ? p.currentResponse.status : '' %>"
-                        data-response-comment="<%= p.currentResponse && p.currentResponse.comment ? p.currentResponse.comment : '' %>"
-                        data-party-members="<%= encodeURIComponent(JSON.stringify(p.partyMembers)) %>"
-                        data-attendee-names="<%= encodeURIComponent(JSON.stringify(p.currentResponse ? p.currentResponse.attendeeNames : [])) %>"
-                      >Edit RSVP for <%= selectedEvent.event_date %></button>
-                    <% } %>
-                    <details class="participant-actions-menu">
-                      <summary class="btn-sm btn-secondary participant-actions-toggle" aria-label="More actions for <%= p.name %>">More</summary>
-                      <div class="participant-actions-popover">
-                        <span class="participant-action-scope">All events (shared directory)</span>
-                        <button
-                          type="button"
-                          class="btn-sm btn-secondary edit-participant-btn"
-                          data-id="<%= p.id %>"
-                          data-email="<%= p.email %>"
-                          data-party-members="<%= encodeURIComponent(JSON.stringify(p.partyMembers)) %>"
-                          data-selected-event-id="<%= selectedEvent ? selectedEvent.id : '' %>"
-                        >Edit member (all events)</button>
-                        <form method="POST" action="/admin/participants/<%= p.id %>/delete"
-                              data-confirm="Remove (deactivate) <%= p.name %> for all events? They will stop receiving future invitations for every event. RSVP history will be kept.">
-                          <input type="hidden" name="_csrf" value="<%= _csrf %>">
-                          <input type="hidden" name="selected_event_id" value="<%= selectedEvent ? selectedEvent.id : '' %>">
-                          <input type="hidden" name="event_id" value="<%= selectedEvent ? selectedEvent.id : '' %>">
-                          <button type="submit" class="btn-sm btn-danger">Remove (all events)</button>
-                        </form>
-                        <form method="POST" action="/admin/participants/<%= p.id %>/permanent-delete"
-                              data-confirm="Permanently delete <%= p.name %> (<%= p.email %>) for all events? This deletes everyone on this shared invite, all of their RSVP history for all events, and scheduled reminders. This cannot be undone.">
-                          <input type="hidden" name="_csrf" value="<%= _csrf %>">
-                          <input type="hidden" name="selected_event_id" value="<%= selectedEvent ? selectedEvent.id : '' %>">
-                          <input type="hidden" name="event_id" value="<%= selectedEvent ? selectedEvent.id : '' %>">
-                          <button type="submit" class="btn-sm btn-danger">Delete permanently (all events)</button>
-                        </form>
-                      </div>
-                    </details>
-                  <% } else { %>
-                    <details class="participant-actions-menu">
-                      <summary class="btn-sm btn-secondary participant-actions-toggle" aria-label="More actions for <%= p.name %>">More</summary>
-                      <div class="participant-actions-popover">
-                        <span class="participant-action-scope">All events (shared directory)</span>
-                        <form method="POST" action="/admin/participants/<%= p.id %>/reactivate"
-                              data-confirm="Reactivate <%= p.name %> for all events? They will start receiving future invitations again.">
-                          <input type="hidden" name="_csrf" value="<%= _csrf %>">
-                          <input type="hidden" name="selected_event_id" value="<%= selectedEvent ? selectedEvent.id : '' %>">
-                          <input type="hidden" name="event_id" value="<%= selectedEvent ? selectedEvent.id : '' %>">
-                          <button type="submit" class="btn-sm btn-secondary">Reactivate (all events)</button>
-                        </form>
-                        <form method="POST" action="/admin/participants/<%= p.id %>/permanent-delete"
-                              data-confirm="Permanently delete <%= p.name %> (<%= p.email %>) for all events? This deletes everyone on this shared invite, all of their RSVP history for all events, and scheduled reminders. This cannot be undone.">
-                          <input type="hidden" name="_csrf" value="<%= _csrf %>">
-                          <input type="hidden" name="selected_event_id" value="<%= selectedEvent ? selectedEvent.id : '' %>">
-                          <input type="hidden" name="event_id" value="<%= selectedEvent ? selectedEvent.id : '' %>">
-                          <button type="submit" class="btn-sm btn-danger">Delete permanently (all events)</button>
-                        </form>
-                      </div>
-                    </details>
+                  <% if (p.active && selectedEvent) { %>
+                    <button
+                      type="button"
+                      class="btn-sm btn-secondary edit-response-btn participant-edit-rsvp-btn"
+                      aria-label="Edit RSVP for <%= p.name %> for <%= selectedEvent.event_date %>"
+                      title="This event only"
+                      data-id="<%= p.id %>"
+                      data-name="<%= p.name %>"
+                      data-event-title="<%= getEventTitle(selectedEvent) %>"
+                      data-event-date="<%= formatEventDate(selectedEvent.event_date) %>"
+                      data-response-status="<%= p.currentResponse && p.currentResponse.status ? p.currentResponse.status : '' %>"
+                      data-response-comment="<%= p.currentResponse && p.currentResponse.comment ? p.currentResponse.comment : '' %>"
+                      data-party-members="<%= encodeURIComponent(JSON.stringify(p.partyMembers)) %>"
+                      data-attendee-names="<%= encodeURIComponent(JSON.stringify(p.currentResponse ? p.currentResponse.attendeeNames : [])) %>"
+                    >Edit RSVP for <%= selectedEvent.event_date %></button>
                   <% } %>
                   </div>
                 </td>
@@ -280,50 +195,6 @@
 
   </div>
 </main>
-
-<div id="edit-modal" class="modal-overlay" style="display:none;" data-modal-backdrop="edit-modal">
-  <div class="modal-box">
-    <h3 style="margin-bottom:0.35rem;">Edit Participant</h3>
-    <p class="response-editor-note" style="margin-bottom:1rem;">
-      All events (shared directory): editing email or household members affects all future events<% if (selectedEvent) { %>, not just <%= getEventTitle(selectedEvent) %> · <%= formatEventDate(selectedEvent.event_date) %><% } %>. To change a reply for one game only, use Edit RSVP instead.
-    </p>
-    <form id="edit-form" method="POST" action="">
-      <input type="hidden" name="_csrf" value="<%= _csrf %>">
-      <input type="hidden" id="edit-selected-event-id" name="selected_event_id" value="<%= selectedEvent ? selectedEvent.id : '' %>">
-      <input type="hidden" id="edit-event-id" name="event_id" value="<%= selectedEvent ? selectedEvent.id : '' %>">
-      <div class="form-group">
-        <label for="edit-email" class="form-label">Email</label>
-        <input type="email" id="edit-email" name="email" class="form-input" required>
-      </div>
-      <div class="form-group party-member-group" style="margin-top:0.75rem;">
-        <label class="form-label">Who is on this invite?</label>
-        <div id="edit-party-member-list" class="party-member-list" data-party-member-list></div>
-        <div class="party-member-actions">
-          <button type="button" class="btn-secondary btn-sm" data-party-open="edit">Add person</button>
-        </div>
-        <div id="edit-party-member-composer" class="party-member-composer party-member-composer-hidden">
-          <label for="edit-party-member-draft" class="form-label">Add person</label>
-          <div class="party-member-composer-row">
-            <input
-              type="text"
-              id="edit-party-member-draft"
-              class="form-input"
-              data-party-draft="edit"
-              placeholder="Person name"
-            >
-            <button type="button" class="btn-primary btn-sm" data-party-save="edit">Add</button>
-            <button type="button" class="btn-secondary btn-sm" data-party-cancel="edit">Cancel</button>
-          </div>
-        </div>
-        <p class="form-help">Use one box per person sharing this email address.</p>
-      </div>
-      <div style="margin-top:1.25rem;display:flex;gap:0.75rem;">
-        <button type="submit" class="btn-primary">Save (all events)</button>
-        <button type="button" class="btn-secondary" data-close-modal="edit-modal">Cancel</button>
-      </div>
-    </form>
-  </div>
-</div>
 
 <div id="response-modal" class="modal-overlay" style="display:none;" data-modal-backdrop="response-modal">
   <div class="modal-box response-modal-box">
@@ -372,13 +243,6 @@
 </div>
 
 <script>
-function closeEditModal(e) {
-  if (!e || e.target === document.getElementById('edit-modal')) {
-    closePartyMemberComposer('edit');
-    document.getElementById('edit-modal').style.display = 'none';
-  }
-}
-
 function closeResponseModal(e) {
   if (!e || e.target === document.getElementById('response-modal')) {
     document.getElementById('response-modal').style.display = 'none';
@@ -395,139 +259,6 @@ function decodeNameList(value) {
     return [];
   }
 }
-
-function getPartyMemberValues(container) {
-  return Array.from(container.querySelectorAll('input[name="party_member_names"]')).map(function(input) {
-    return input.value;
-  });
-}
-
-function getPartyMemberElements(prefix) {
-  return {
-    list: document.getElementById(prefix + '-party-member-list'),
-    composer: document.getElementById(prefix + '-party-member-composer'),
-    draft: document.getElementById(prefix + '-party-member-draft')
-  };
-}
-
-function renderPartyMemberList(container, names) {
-  const values = (Array.isArray(names) ? names : []).filter(function(name) {
-    return String(name || '').trim();
-  });
-  const displayValues = values.length > 0 ? values : [''];
-
-  container.innerHTML = '';
-
-  displayValues.forEach(function(value, index) {
-    const row = document.createElement('div');
-    row.className = 'party-member-row';
-
-    const input = document.createElement('input');
-    input.type = 'text';
-    input.name = 'party_member_names';
-    input.className = 'form-input';
-    input.placeholder = 'Person ' + (index + 1) + ' name';
-    input.value = value || '';
-    input.required = index === 0;
-    row.appendChild(input);
-
-    if (displayValues.length > 1) {
-      const removeButton = document.createElement('button');
-      removeButton.type = 'button';
-      removeButton.className = 'btn-secondary btn-sm';
-      removeButton.textContent = 'Remove';
-      removeButton.addEventListener('click', function() {
-        const nextValues = getPartyMemberValues(container);
-        nextValues.splice(index, 1);
-        renderPartyMemberList(container, nextValues);
-      });
-      row.appendChild(removeButton);
-    }
-
-    container.appendChild(row);
-  });
-}
-
-function openPartyMemberComposer(prefix) {
-  const elements = getPartyMemberElements(prefix);
-  if (!elements.composer || !elements.draft) return;
-
-  elements.composer.classList.remove('party-member-composer-hidden');
-  elements.draft.value = '';
-  elements.draft.focus();
-}
-
-function closePartyMemberComposer(prefix) {
-  const elements = getPartyMemberElements(prefix);
-  if (!elements.composer || !elements.draft) return;
-
-  elements.composer.classList.add('party-member-composer-hidden');
-  elements.draft.value = '';
-}
-
-function addPartyMemberFromComposer(prefix) {
-  const elements = getPartyMemberElements(prefix);
-  if (!elements.list || !elements.draft) return;
-
-  const value = String(elements.draft.value || '').trim();
-  if (!value) {
-    elements.draft.focus();
-    return;
-  }
-
-  const nextValues = getPartyMemberValues(elements.list);
-  nextValues.push(value);
-  renderPartyMemberList(elements.list, nextValues);
-  closePartyMemberComposer(prefix);
-}
-
-document.querySelectorAll('[data-party-open]').forEach(function(button) {
-  button.addEventListener('click', function() {
-    openPartyMemberComposer(button.dataset.partyOpen);
-  });
-});
-
-document.querySelectorAll('[data-party-save]').forEach(function(button) {
-  button.addEventListener('click', function() {
-    addPartyMemberFromComposer(button.dataset.partySave);
-  });
-});
-
-document.querySelectorAll('[data-party-cancel]').forEach(function(button) {
-  button.addEventListener('click', function() {
-    closePartyMemberComposer(button.dataset.partyCancel);
-  });
-});
-
-document.querySelectorAll('[data-party-draft]').forEach(function(input) {
-  input.addEventListener('keydown', function(event) {
-    if (event.key === 'Enter') {
-      event.preventDefault();
-      addPartyMemberFromComposer(input.dataset.partyDraft);
-    } else if (event.key === 'Escape') {
-      event.preventDefault();
-      closePartyMemberComposer(input.dataset.partyDraft);
-    }
-  });
-});
-
-renderPartyMemberList(document.getElementById('add-party-member-list'), ['']);
-renderPartyMemberList(document.getElementById('edit-party-member-list'), ['']);
-
-document.querySelectorAll('.edit-participant-btn').forEach(function(button) {
-  button.addEventListener('click', function() {
-    document.getElementById('edit-form').action = '/admin/participants/' + button.dataset.id + '/update';
-    document.getElementById('edit-email').value = button.dataset.email || '';
-    renderPartyMemberList(
-      document.getElementById('edit-party-member-list'),
-      decodeNameList(button.dataset.partyMembers)
-    );
-    closePartyMemberComposer('edit');
-    document.getElementById('edit-selected-event-id').value = button.dataset.selectedEventId || '';
-    document.getElementById('edit-event-id').value = button.dataset.selectedEventId || '';
-    document.getElementById('edit-modal').style.display = 'flex';
-  });
-});
 
 function syncResponseAttendeeVisibility() {
   const statusInput = document.getElementById('response-status');

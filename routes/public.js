@@ -222,6 +222,7 @@ function renderPublicEventPage(res, event) {
 
   return res.render('event', {
     event,
+    isPastEvent: hasEventStarted(event),
     summary,
     groupedRoster,
     showPublicRoster,

@@ -1183,6 +1183,14 @@ function buildParticipantsRedirect(eventId) {
   return eventId ? `/admin/participants?eventId=${eventId}` : '/admin/participants';
 }
 
+function resolveRosterOrParticipantsRedirect(req, selectedEventId) {
+  const returnTo = req.body && typeof req.body.return_to === 'string'
+    ? req.body.return_to.trim()
+    : '';
+  if (returnTo === 'roster') return '/admin/roster';
+  return buildParticipantsRedirect(selectedEventId);
+}
+
 function buildQuickInviteRedirect(eventId) {
   return `${buildEventEditPath(eventId)}#quick-invite`;
 }
@@ -2132,16 +2140,23 @@ router.post('/locations/:id/delete', requireAdmin, (req, res) => {
 
 // ── GET /admin/roster ────────────────────────────────────────
 router.get('/roster', requireAdmin, (req, res) => {
-  const inviteParticipants = listActiveParticipants().map(participant => ({
+  const participants = db.prepare(`
+    SELECT * FROM participants
+    ORDER BY active DESC, name ASC
+  `).all().map(participant => ({
     ...participant,
     partyMembers: getParticipantPartyMembers(participant)
   }));
+  const inviteParticipants = participants.filter(participant => Number(participant.active));
 
   res.render('admin/roster', {
+    participants,
     inviteParticipants,
     activeAudience: getAudienceCounts(inviteParticipants),
-    formatPeopleLabel
+    formatPeopleLabel,
+    flash: req.session.flash || null
   });
+  delete req.session.flash;
 });
 
 // ── POST /admin/event ─────────────────────────────────────────
@@ -2399,18 +2414,60 @@ router.get('/participants', requireAdmin, (req, res) => {
   const responseByParticipantId = new Map(
     activeParticipantsForEvent.map(participant => [participant.id, participant.currentResponse || null])
   );
+  const inactiveResponseByParticipantId = new Map();
+  if (selectedEvent) {
+    db.prepare(`
+      SELECT p.id, p.name, p.email, p.rsvp_token, p.party_members,
+             r.status, r.comment, r.change_count, r.responded_at, r.updated_at, r.attendee_names
+      FROM responses r
+      JOIN participants p ON p.id = r.participant_id
+      WHERE r.event_id = ? AND p.active = 0
+    `).all(selectedEvent.id).forEach(row => {
+      inactiveResponseByParticipantId.set(row.id, buildPartyResponseView(row));
+    });
+  }
+
   const participants = db.prepare(
     'SELECT * FROM participants ORDER BY active DESC, name ASC'
   ).all().map(participant => ({
     ...participant,
     partyMembers: getParticipantPartyMembers(participant),
-    currentResponse: selectedEvent && Number(participant.active)
-      ? (responseByParticipantId.get(participant.id) || null)
+    currentResponse: selectedEvent
+      ? (Number(participant.active)
+        ? (responseByParticipantId.get(participant.id) || null)
+        : (inactiveResponseByParticipantId.get(participant.id) || null))
       : null
-  }));
+  })).filter(participant => (
+    Number(participant.active)
+    || Boolean(participant.currentResponse && participant.currentResponse.status)
+  ));
+
+  const isPastEvent = selectedEvent ? hasEventStarted(selectedEvent) : false;
+  const rsvpCounts = selectedEvent
+    ? getIndividualCounts(activeParticipantsForEvent.map(p => p.currentResponse || buildPartyResponseView({ ...p, status: null })))
+    : null;
+
+  if (selectedEvent) {
+    const statusOrder = { yes: 0, maybe: 1, no: 2 };
+    participants.sort((left, right) => {
+      const leftOrder = left.currentResponse && left.currentResponse.status
+        ? (statusOrder[left.currentResponse.status] ?? 3)
+        : 3;
+      const rightOrder = right.currentResponse && right.currentResponse.status
+        ? (statusOrder[right.currentResponse.status] ?? 3)
+        : 3;
+      return (
+        leftOrder - rightOrder ||
+        Number(right.active || 0) - Number(left.active || 0) ||
+        String(left.name || '').localeCompare(String(right.name || ''))
+      );
+    });
+  }
 
   res.render('admin/participants', {
     participants,
+    isPastEvent,
+    rsvpCounts,
     activeAudience: getAudienceCounts(
       participants.filter(participant => Number(participant.active))
     ),
@@ -2441,19 +2498,19 @@ router.post('/participants', requireAdmin, (req, res) => {
   const validationError = getParticipantValidationError(participantInput);
   if (validationError) {
     req.session.flash = validationError;
-    return res.redirect(buildParticipantsRedirect(selectedEventId));
+    return res.redirect(resolveRosterOrParticipantsRedirect(req, selectedEventId));
   }
 
   const creation = createOrReactivateParticipantRecord(participantInput);
   if (creation.status === 'existing-active') {
     req.session.flash = `${creation.participant.name} already exists with that email.`;
-    return res.redirect(buildParticipantsRedirect(selectedEventId));
+    return res.redirect(resolveRosterOrParticipantsRedirect(req, selectedEventId));
   }
 
   req.session.flash = creation.status === 'reactivated'
     ? `${participantInput.name} reactivated.`
     : `${participantInput.name} added.`;
-  res.redirect(buildParticipantsRedirect(selectedEventId));
+  res.redirect(resolveRosterOrParticipantsRedirect(req, selectedEventId));
 });
 
 // ── POST /admin/participants/:id/update ───────────────────────
@@ -2464,13 +2521,13 @@ router.post('/participants/:id/update', requireAdmin, (req, res) => {
   const validationError = getParticipantValidationError(participantInput);
   if (validationError) {
     req.session.flash = validationError;
-    return res.redirect(buildParticipantsRedirect(selectedEventId));
+    return res.redirect(resolveRosterOrParticipantsRedirect(req, selectedEventId));
   }
 
   const existing = db.prepare('SELECT * FROM participants WHERE id = ?').get(req.params.id);
   if (!existing) {
     req.session.flash = 'Participant not found.';
-    return res.redirect(buildParticipantsRedirect(selectedEventId));
+    return res.redirect(resolveRosterOrParticipantsRedirect(req, selectedEventId));
   }
 
   const conflict = db.prepare(`
@@ -2479,7 +2536,7 @@ router.post('/participants/:id/update', requireAdmin, (req, res) => {
   `).get(participantInput.email, req.params.id);
   if (conflict) {
     req.session.flash = `${conflict.name} already uses that email.`;
-    return res.redirect(buildParticipantsRedirect(selectedEventId));
+    return res.redirect(resolveRosterOrParticipantsRedirect(req, selectedEventId));
   }
 
   db.prepare(`
@@ -2494,7 +2551,7 @@ router.post('/participants/:id/update', requireAdmin, (req, res) => {
   );
 
   req.session.flash = 'Participant updated.';
-  res.redirect(buildParticipantsRedirect(selectedEventId));
+  res.redirect(resolveRosterOrParticipantsRedirect(req, selectedEventId));
 });
 
 // ── POST /admin/participants/:id/delete ───────────────────────
@@ -2505,7 +2562,7 @@ router.post('/participants/:id/delete', requireAdmin, (req, res) => {
   writeAuditLog('delete-participant', { participantId: req.params.id }, req);
 
   req.session.flash = 'Participant removed.';
-  res.redirect(buildParticipantsRedirect(selectedEventId));
+  res.redirect(resolveRosterOrParticipantsRedirect(req, selectedEventId));
 });
 
 // ── POST /admin/participants/:id/reactivate ───────────────────
@@ -2515,7 +2572,7 @@ router.post('/participants/:id/reactivate', requireAdmin, (req, res) => {
     .get(parseParticipantId(req.params.id));
   if (!participant) {
     req.session.flash = { type: 'error', message: 'Participant not found.' };
-    return res.redirect(buildParticipantsRedirect(selectedEventId));
+    return res.redirect(resolveRosterOrParticipantsRedirect(req, selectedEventId));
   }
 
   db.prepare('UPDATE participants SET active = 1 WHERE id = ?').run(participant.id);
@@ -2523,7 +2580,7 @@ router.post('/participants/:id/reactivate', requireAdmin, (req, res) => {
   writeAuditLog('reactivate-participant', { participantId: participant.id }, req);
 
   req.session.flash = `${participant.name} reactivated for all events.`;
-  res.redirect(buildParticipantsRedirect(selectedEventId));
+  res.redirect(resolveRosterOrParticipantsRedirect(req, selectedEventId));
 });
 
 // ── POST /admin/participants/:id/permanent-delete ────────────
@@ -2533,7 +2590,7 @@ router.post('/participants/:id/permanent-delete', requireAdmin, (req, res) => {
     .get(parseParticipantId(req.params.id));
   if (!participant) {
     req.session.flash = { type: 'error', message: 'Participant not found.' };
-    return res.redirect(buildParticipantsRedirect(selectedEventId));
+    return res.redirect(resolveRosterOrParticipantsRedirect(req, selectedEventId));
   }
 
   db.transaction(() => {
@@ -2544,7 +2601,7 @@ router.post('/participants/:id/permanent-delete', requireAdmin, (req, res) => {
   writeAuditLog('permanently-delete-participant', { participantId: participant.id }, req);
 
   req.session.flash = `${participant.name} permanently deleted from the roster.`;
-  res.redirect(buildParticipantsRedirect(selectedEventId));
+  res.redirect(resolveRosterOrParticipantsRedirect(req, selectedEventId));
 });
 
 // ── POST /admin/participants/:id/response ───────────────────
