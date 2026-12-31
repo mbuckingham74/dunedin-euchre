@@ -5696,6 +5696,19 @@ test('GET /admin/events without ?year= does not render the bulk-schedule card', 
     location_id: location.id,
     location_name: location.name
   });
+  const pastDate = new Date();
+  pastDate.setDate(pastDate.getDate() - 40);
+  const pastDateKey = [
+    pastDate.getFullYear(),
+    String(pastDate.getMonth() + 1).padStart(2, '0'),
+    String(pastDate.getDate()).padStart(2, '0')
+  ].join('-');
+  insertEvent({
+    title: 'Normal Page Past Night',
+    event_date: pastDateKey,
+    location_id: location.id,
+    location_name: location.name
+  });
   const cookie = await signInAsAdmin();
 
   const response = await request(`${baseUrl}/admin/events`, {
@@ -5713,6 +5726,14 @@ test('GET /admin/events without ?year= does not render the bulk-schedule card', 
   assert.ok(pastHistoryIndex >= 0, 'expected Past Event History section');
   assert.ok(recurringIndex < upcomingIndex, 'Recurring Event Schedule should appear before Upcoming Schedule');
   assert.ok(upcomingIndex < pastHistoryIndex, 'Upcoming Schedule should appear before Past Event History');
+
+  const upcomingSection = body.slice(upcomingIndex, pastHistoryIndex);
+  const pastSection = body.slice(pastHistoryIndex);
+  assert.match(upcomingSection, /class="upcoming-schedule-grid"/);
+  assert.match(upcomingSection, /class="upcoming-schedule-card(?:\s|")/);
+  assert.doesNotMatch(upcomingSection, /class="admin-history-list"/);
+  assert.match(pastSection, /class="admin-history-list"/);
+  assert.match(pastSection, /class="admin-history-item/);
 
   assert.doesNotMatch(body, /id="bulk-schedule"/);
   assert.doesNotMatch(body, new RegExp(`Build ${targetYear} Schedule`));
