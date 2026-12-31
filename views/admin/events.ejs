@@ -66,9 +66,9 @@
       <% if (upcomingEntries.length === 0) { %>
         <p class="admin-card-copy">No upcoming dates available.</p>
       <% } else { %>
-        <div class="admin-history-list">
+        <div class="upcoming-schedule-grid">
           <% upcomingEntries.forEach(function(entry) { %>
-            <article class="admin-history-item" id="scheduled-<%= entry.dateKey %>">
+            <article class="upcoming-schedule-card<%= entry.isSuggestedSlot ? ' upcoming-schedule-card-suggested' : '' %>" id="scheduled-<%= entry.dateKey %>">
               <div class="admin-history-date">
                 <span class="admin-history-date-label"><%= entry.isSuggestedSlot ? 'Suggested date' : 'Event date' %></span>
                 <strong><%= entry.formattedDate %></strong>
