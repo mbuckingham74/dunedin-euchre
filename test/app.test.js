@@ -5014,11 +5014,13 @@ test('events schedule reconciles every non-test game by its actual date (UX-08)'
   assert.equal(response.status, 200);
 
   // The bulk-schedule form pre-fills its title default from the latest
-  // event, so listing counts are checked outside that form.
+  // event, so listing counts are checked outside that form. The bulk
+  // section now sits between Upcoming Schedule and Past Event History,
+  // so strip from its start to the following section.
   const bulkScheduleStart = body.indexOf('id="bulk-schedule"');
-  const upcomingScheduleStart = body.indexOf('Upcoming Schedule', bulkScheduleStart);
-  const scheduleBody = bulkScheduleStart >= 0 && upcomingScheduleStart > bulkScheduleStart
-    ? `${body.slice(0, bulkScheduleStart)}${body.slice(upcomingScheduleStart)}`
+  const bulkScheduleEnd = bulkScheduleStart >= 0 ? body.indexOf('<section', bulkScheduleStart) : -1;
+  const scheduleBody = bulkScheduleStart >= 0 && bulkScheduleEnd > bulkScheduleStart
+    ? `${body.slice(0, bulkScheduleStart)}${body.slice(bulkScheduleEnd)}`
     : body;
   const countOccurrences = needle => (
     scheduleBody.match(new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g')) || []
@@ -5665,6 +5667,89 @@ test('GET /admin/events marks already-booked bulk slots as disabled', async () =
   assert.match(body, new RegExp(`value="${remaining[0]}"[^>]*disabled`));
   assert.match(body, /Already booked/);
   assert.doesNotMatch(body, new RegExp(`value="${remaining[0]}"[^>]*checked`));
+});
+
+test('GET /admin/events orders Upcoming Schedule before bulk-schedule before Past Event History', async () => {
+  const targetYear = getBulkTargetYearForTest();
+  const cookie = await signInAsAdmin();
+
+  const body = await fetchEventsPage(cookie, targetYear);
+
+  const upcomingIndex = body.indexOf('Upcoming Schedule');
+  const bulkScheduleIndex = body.indexOf('id="bulk-schedule"');
+  const pastHistoryIndex = body.indexOf('Past Event History');
+  assert.ok(upcomingIndex >= 0, 'expected Upcoming Schedule section');
+  assert.ok(bulkScheduleIndex >= 0, 'expected bulk-schedule section');
+  assert.ok(pastHistoryIndex >= 0, 'expected Past Event History section');
+  assert.ok(upcomingIndex < bulkScheduleIndex, 'Upcoming Schedule should appear before bulk-schedule');
+  assert.ok(bulkScheduleIndex < pastHistoryIndex, 'bulk-schedule should appear before Past Event History');
+});
+
+test('GET /admin/events without ?year= does not render the bulk-schedule card', async () => {
+  const targetYear = getBulkTargetYearForTest();
+  const remaining = getUpcomingFourthSaturdaysForYear(targetYear);
+  assert.ok(remaining.length > 0);
+  const location = insertLocation({ name: 'Normal Events Page Hall' });
+  insertEvent({
+    title: 'Normal Page Upcoming Night',
+    event_date: remaining[0],
+    location_id: location.id,
+    location_name: location.name
+  });
+  const cookie = await signInAsAdmin();
+
+  const response = await request(`${baseUrl}/admin/events`, {
+    headers: { cookie }
+  });
+  const body = await response.text();
+
+  assert.equal(response.status, 200);
+
+  const recurringIndex = body.indexOf('Recurring Event Schedule');
+  const upcomingIndex = body.indexOf('Upcoming Schedule');
+  const pastHistoryIndex = body.indexOf('Past Event History');
+  assert.ok(recurringIndex >= 0, 'expected Recurring Event Schedule section');
+  assert.ok(upcomingIndex >= 0, 'expected Upcoming Schedule section');
+  assert.ok(pastHistoryIndex >= 0, 'expected Past Event History section');
+  assert.ok(recurringIndex < upcomingIndex, 'Recurring Event Schedule should appear before Upcoming Schedule');
+  assert.ok(upcomingIndex < pastHistoryIndex, 'Upcoming Schedule should appear before Past Event History');
+
+  assert.doesNotMatch(body, /id="bulk-schedule"/);
+  assert.doesNotMatch(body, new RegExp(`Build ${targetYear} Schedule`));
+  assert.doesNotMatch(body, new RegExp(`${targetYear} Schedule Complete`));
+  assert.doesNotMatch(body, /id="bulk-title"/);
+  assert.doesNotMatch(body, /Create Draft Events/);
+});
+
+test('GET /admin/events shows schedule complete and hides bulk form when all upcoming fourth Saturdays are booked', async () => {
+  const targetYear = getBulkTargetYearForTest();
+  const remaining = getUpcomingFourthSaturdaysForYear(targetYear);
+  assert.ok(remaining.length > 0);
+  const location = insertLocation({ name: 'Complete Schedule Hall' });
+  for (const dateKey of remaining) {
+    insertEvent({
+      title: `Booked Euchre Night ${dateKey}`,
+      event_date: dateKey,
+      location_id: location.id,
+      location_name: location.name
+    });
+  }
+  const cookie = await signInAsAdmin();
+
+  const body = await fetchEventsPage(cookie, targetYear);
+
+  assert.match(body, new RegExp(`${targetYear} Schedule Complete`));
+  assert.match(
+    body,
+    new RegExp(`All upcoming fourth Saturdays for ${targetYear} are already booked\\. No further action is needed for this year\\.`)
+  );
+  assert.match(
+    body,
+    new RegExp(`href="/admin/events\\?year=${targetYear + 1}#bulk-schedule"[^>]*>Next ${targetYear + 1}</a>`)
+  );
+  assert.doesNotMatch(body, /id="bulk-title"/);
+  assert.doesNotMatch(body, /id="bulk-location"/);
+  assert.doesNotMatch(body, /Create Draft Events/);
 });
 
 test('POST /admin/events/bulk requires admin auth and a valid CSRF token', async () => {

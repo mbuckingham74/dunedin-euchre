@@ -3239,6 +3239,8 @@ router.get('/events', requireAdmin, (req, res) => {
   let bulkScheduleSelectedDates = null;
 
   const bulkScheduleDraft = takeEventFormDraft(req, 'events-bulk');
+  const hasExplicitBulkYear = typeof req.query.year === 'string' && req.query.year.trim() !== '';
+  const showBulkSchedule = hasExplicitBulkYear || Boolean(bulkScheduleDraft);
   if (bulkScheduleDraft) {
     const draftValues = bulkScheduleDraft.values || {};
     bulkScheduleDefaults = {
@@ -3267,6 +3269,7 @@ router.get('/events', requireAdmin, (req, res) => {
     bulkScheduleDefaults,
     bulkScheduleFieldErrors,
     bulkScheduleSelectedDates,
+    showBulkSchedule,
     formatEventDate,
     formatTime,
     getEventTitle,
